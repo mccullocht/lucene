@@ -140,6 +140,71 @@ public class TestCharacterUtils extends LuceneTestCase {
     assertEquals("abcσσσ", new String(buf));
   }
 
+  public void testCaseConversionsWithNonAsciiAndSupplementaryCharacters() {
+    assertCaseFold("ASCII", "ascii");
+    assertCaseFold("ÜBER", "über");
+    assertCaseFold("İSTANBUL", "İstanbul");
+    assertCaseFold("ÄpfelZ", "äpfelz");
+    assertCaseFold("ПРИВЕТ", "привет");
+    assertCaseFold("ΟΣς", "οσσ");
+    assertCaseFold("ԱԲԳ", "աբգ");
+    assertCaseFold("カタカナ", "カタカナ");
+    assertCaseFold("\u13A0\uAB70", "\u13A0\u13A0");
+    assertCaseFold("\uD801\uDC00", "\uD801\uDC28"); // Deseret U+10400 → U+10428
+    assertCaseFold("\uD83A\uDD00", "\uD83A\uDD22"); // Adlam U+1E900 → U+1E922
+    assertCaseFold("\uD801\uDCB0", "\uD801\uDCD8"); // Osage U+104B0 → U+104D8
+
+    assertCaseConversion("ASCII", "ascii", "ASCII");
+    assertCaseConversion("ÜBER", "über", "ÜBER");
+    assertCaseConversion("İSTANBUL", "istanbul", "İSTANBUL");
+    assertCaseConversion("ÄpfelZ", "äpfelz", "ÄPFELZ");
+    assertCaseConversion("ПРИВЕТ", "привет", "ПРИВЕТ");
+    assertCaseConversion("ΟΣς", "οσς", "ΟΣΣ");
+    assertCaseConversion("ԱԲԳ", "աբգ", "ԱԲԳ");
+    assertCaseConversion("カタカナ", "カタカナ", "カタカナ");
+    assertCaseConversion("\u13A0\uAB70", "\uAB70\uAB70", "\u13A0\u13A0");
+    assertCaseConversion("\uD801\uDC00", "\uD801\uDC28", "\uD801\uDC00");
+    assertCaseConversion("\uD83A\uDD00", "\uD83A\uDD22", "\uD83A\uDD00");
+    assertCaseConversion("\uD801\uDCB0", "\uD801\uDCD8", "\uD801\uDCB0");
+  }
+
+  private void assertCaseFold(String input, String expected) {
+    char[] buffer = input.toCharArray();
+    CharacterUtils.simpleCaseFold(buffer, 0, buffer.length);
+    assertEquals(expected, new String(buffer));
+  }
+
+  private void assertCaseConversion(String input, String lowerCase, String upperCase) {
+    char[] buffer = input.toCharArray();
+    CharacterUtils.toLowerCase(buffer, 0, buffer.length);
+    assertEquals(lowerCase, new String(buffer));
+    buffer = input.toCharArray();
+    CharacterUtils.toUpperCase(buffer, 0, buffer.length);
+    assertEquals(upperCase, new String(buffer));
+  }
+
+  public void testCaseConversionSurrogatesAndBounds() {
+    String input = "A\uD800B\uDC00\uDC00\uD800C";
+    String folded = "a\uD800b\uDC00\uDC00\uD800c";
+    String upper = "A\uD800B\uDC00\uDC00\uD800C";
+    assertCaseFold(input, folded);
+    assertCaseConversion(input, folded, upper);
+    assertCaseFold("A\uD800", "a\uD800");
+    assertCaseConversion("A\uD800", "a\uD800", "A\uD800");
+
+    char[] buffer = "!ÜBER?tail".toCharArray();
+    CharacterUtils.simpleCaseFold(buffer, 1, 5);
+    assertEquals("!über?tail", new String(buffer));
+
+    buffer = "!ÜBER?tail".toCharArray();
+    CharacterUtils.toLowerCase(buffer, 1, 5);
+    assertEquals("!über?tail", new String(buffer));
+
+    buffer = "!über?tail".toCharArray();
+    CharacterUtils.toUpperCase(buffer, 1, 5);
+    assertEquals("!ÜBER?tail", new String(buffer));
+  }
+
   public void testSimpleCaseFoldRandom() {
     for (int iter = 0; iter < 100; iter++) {
       String s = TestUtil.randomUnicodeString(random(), 100);

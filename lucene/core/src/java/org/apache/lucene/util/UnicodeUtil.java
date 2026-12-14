@@ -801,8 +801,40 @@ public final class UnicodeUtil {
     return UTF8toUTF16(bytesRef.bytes, bytesRef.offset, bytesRef.length, chars);
   }
 
+  private static final class SimpleCaseFoldTable {
+    static final char[][] PAGES = buildPages();
+
+    private static char[][] buildPages() {
+      char[][] pages = new char[256][];
+      for (int p = 0; p < 256; p++) {
+        int base = p << 8;
+        char[] page = null;
+        for (int off = 0; off < 256; off++) {
+          int cp = base | off;
+          int folded = SimpleCaseFolding.fold(cp);
+          assert (folded & ~0xFFFF) == 0 : "BMP codepoint folded to supplementary: " + cp;
+          if (folded != cp) {
+            if (page == null) {
+              page = new char[256];
+              for (int j = 0; j < 256; j++) {
+                page[j] = (char) (base | j);
+              }
+            }
+            page[off] = (char) folded;
+          }
+        }
+        pages[p] = page;
+      }
+      return pages;
+    }
+  }
+
   /** Returns the Unicode simple case folding of {@code codepoint}. */
   public static int foldCase(int codepoint) {
+    if ((codepoint & ~0xFFFF) == 0) {
+      final char[] page = SimpleCaseFoldTable.PAGES[codepoint >>> 8];
+      return page == null ? codepoint : page[codepoint & 0xFF];
+    }
     return SimpleCaseFolding.fold(codepoint);
   }
 }

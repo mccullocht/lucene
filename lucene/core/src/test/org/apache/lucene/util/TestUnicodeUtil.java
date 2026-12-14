@@ -93,6 +93,21 @@ import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.apache.lucene.util.automaton.FiniteStringsIterator;
 
 public class TestUnicodeUtil extends LuceneTestCase {
+  public void testFoldCaseMatchesSimpleCaseFolding() {
+    for (int codepoint = 0; codepoint <= Character.MAX_CODE_POINT; codepoint++) {
+      assertEquals(
+          "Mismatch at U+" + Integer.toHexString(codepoint),
+          SimpleCaseFolding.fold(codepoint),
+          UnicodeUtil.foldCase(codepoint));
+    }
+    for (int codepoint : new int[] {-1, 0x110000}) {
+      assertEquals(
+          "Mismatch at " + codepoint,
+          SimpleCaseFolding.fold(codepoint),
+          UnicodeUtil.foldCase(codepoint));
+    }
+  }
+
   public void testCodePointCount() {
     // Check invalid codepoints.
     assertcodePointCountThrowsAssertionOn(asByteArray('z', 0x80, 'z', 'z', 'z'));
