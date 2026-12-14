@@ -25,6 +25,7 @@ import com.carrotsearch.randomizedtesting.annotations.Timeout;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.lucene.tests.util.LuceneTestCase;
@@ -61,6 +62,78 @@ public final class TestByteBuffersDataInput extends LuceneTestCase {
         });
 
     assertEquals(1, o2.position());
+  }
+
+  public void testPrimitiveReadsAtBlockBoundaries() throws Exception {
+    byte[] bytes = randomBytesOfLength(64);
+    List<ByteBuffersDataInput> inputs =
+        List.of(
+            singleBlockInput(bytes),
+            directSingleBlockInput(bytes),
+            multiBlockInput(bytes),
+            singleBlockInput(bytes).slice(3, 37),
+            directSingleBlockInput(bytes).slice(3, 37),
+            singleBlockInput(bytes).slice(3, 1),
+            singleBlockInput(bytes).slice(3, 3),
+            singleBlockInput(bytes).slice(3, 7),
+            multiBlockInput(bytes).slice(3, 37));
+
+    for (ByteBuffersDataInput in : inputs) {
+      byte[] content = new byte[Math.toIntExact(in.length())];
+      for (int i = 0; i < content.length; i++) {
+        content[i] = in.readByte(i);
+      }
+      for (int size : new int[] {Short.BYTES, Integer.BYTES, Long.BYTES}) {
+        for (int offset = 0; offset <= content.length; offset++) {
+          final int readOffset = offset;
+          if (offset <= content.length - size) {
+            ByteBuffer expected = ByteBuffer.wrap(content).order(ByteOrder.LITTLE_ENDIAN);
+            in.seek(offset);
+            if (size == Short.BYTES) {
+              assertEquals(expected.getShort(offset), in.readShort());
+              assertEquals(expected.getShort(offset), in.readShort(offset));
+            } else if (size == Integer.BYTES) {
+              assertEquals(expected.getInt(offset), in.readInt());
+              assertEquals(expected.getInt(offset), in.readInt(offset));
+            } else {
+              assertEquals(expected.getLong(offset), in.readLong());
+              assertEquals(expected.getLong(offset), in.readLong(offset));
+            }
+          } else {
+            in.seek(offset);
+            if (size == Short.BYTES) {
+              expectThrows(EOFException.class, in::readShort);
+              expectThrows(IndexOutOfBoundsException.class, () -> in.readShort(readOffset));
+            } else if (size == Integer.BYTES) {
+              expectThrows(EOFException.class, in::readInt);
+              expectThrows(IndexOutOfBoundsException.class, () -> in.readInt(readOffset));
+            } else {
+              expectThrows(EOFException.class, in::readLong);
+              expectThrows(IndexOutOfBoundsException.class, () -> in.readLong(readOffset));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private static ByteBuffersDataInput singleBlockInput(byte[] bytes) {
+    return new ByteBuffersDataInput(List.of(ByteBuffer.wrap(bytes)));
+  }
+
+  private static ByteBuffersDataInput directSingleBlockInput(byte[] bytes) {
+    ByteBuffer buffer = ByteBuffer.allocateDirect(bytes.length);
+    buffer.put(bytes);
+    buffer.flip();
+    return new ByteBuffersDataInput(List.of(buffer));
+  }
+
+  private static ByteBuffersDataInput multiBlockInput(byte[] bytes) {
+    List<ByteBuffer> blocks = new ArrayList<>();
+    for (int offset = 0; offset < bytes.length; offset += 16) {
+      blocks.add(ByteBuffer.wrap(bytes, offset, Math.min(16, bytes.length - offset)).slice());
+    }
+    return new ByteBuffersDataInput(blocks);
   }
 
   public void testRandomReads() throws Exception {
