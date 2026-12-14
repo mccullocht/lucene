@@ -234,6 +234,31 @@ public class TestVectorUtilSupport extends BaseVectorizationTestCase {
     assertIntReturningProviders(p -> p.uint8SquareDistance(a, b));
   }
 
+  public void testByteVectorKernelsAt128BitBoundaries() {
+    // Run this explicit boundary matrix only once in the parameterized test class.
+    if (size != 1) {
+      return;
+    }
+    int[] lengths = {15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 1024};
+    for (int length : lengths) {
+      byte[] signedA = new byte[length];
+      byte[] signedB = new byte[length];
+      byte[] unsignedA = new byte[length];
+      byte[] unsignedB = new byte[length];
+      for (int i = 0; i < length; i++) {
+        signedA[i] = (i & 1) == 0 ? Byte.MIN_VALUE : Byte.MAX_VALUE;
+        signedB[i] = (i & 1) == 0 ? Byte.MAX_VALUE : Byte.MIN_VALUE;
+        unsignedA[i] = (i & 1) == 0 ? 0 : (byte) 0xFF;
+        unsignedB[i] = (i & 1) == 0 ? (byte) 0xFF : 0;
+      }
+      assertIntReturningProviders(p -> p.dotProduct(signedA, signedB));
+      assertFloatReturningProviders(p -> p.cosine(signedA, signedB));
+      assertIntReturningProviders(p -> p.squareDistance(signedA, signedB));
+      assertIntReturningProviders(p -> p.uint8DotProduct(unsignedA, unsignedB));
+      assertIntReturningProviders(p -> p.uint8SquareDistance(unsignedA, unsignedB));
+    }
+  }
+
   public void testInt4DotProduct() {
     assumeTrue("even sizes only", size % 2 == 0);
     var a = new byte[size];
