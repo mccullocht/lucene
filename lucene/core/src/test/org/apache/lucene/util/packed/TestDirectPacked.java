@@ -75,6 +75,48 @@ public class TestDirectPacked extends LuceneTestCase {
     dir.close();
   }
 
+  public void testBulkGetEverySupportedBpv() throws Exception {
+    Directory dir = newDirectory();
+    final int[] bpvs = {1, 2, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64};
+    final int[] lengths = {0, 1, 7, 16, 100};
+    for (int bpv : bpvs) {
+      final int numValues = 110;
+      final long max = bpv == 64 ? -1L : (1L << bpv) - 1;
+      final long[] expected = new long[numValues];
+      expected[0] = 0;
+      expected[1] = max;
+      for (int i = 2; i < expected.length; i++) {
+        expected[i] = random().nextLong() & max;
+      }
+      String name = "bulk" + bpv;
+      try (IndexOutput output = dir.createOutput(name, IOContext.DEFAULT)) {
+        DirectWriter writer = DirectWriter.getInstance(output, expected.length, bpv);
+        for (long value : expected) {
+          writer.add(value);
+        }
+        writer.finish();
+      }
+      try (IndexInput input = dir.openInput(name, IOContext.DEFAULT)) {
+        LongValues reader =
+            DirectReader.getInstance(input.randomAccessSlice(0, input.length()), bpv);
+        for (int length : lengths) {
+          long[] actual = new long[length + 4];
+          java.util.Arrays.fill(actual, -1L);
+          reader.get(1, actual, 2, length);
+          assertEquals(-1L, actual[0]);
+          assertEquals(-1L, actual[1]);
+          for (int i = 0; i < length; i++) {
+            assertEquals(
+                "bpv=" + bpv + ", length=" + length + ", i=" + i, reader.get(1 + i), actual[2 + i]);
+          }
+          assertEquals(-1L, actual[length + 2]);
+          assertEquals(-1L, actual[length + 3]);
+        }
+      }
+    }
+    dir.close();
+  }
+
   public void testRandom() throws Exception {
     Directory dir = newDirectory();
     for (int bpv = 1; bpv <= 64; bpv++) {

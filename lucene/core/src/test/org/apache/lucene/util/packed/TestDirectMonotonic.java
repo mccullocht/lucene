@@ -108,6 +108,52 @@ public class TestDirectMonotonic extends LuceneTestCase {
         final long v = values.get(i);
         assertEquals(actualValues.get(i).longValue(), v);
       }
+      long[] bulk = new long[8];
+      Arrays.fill(bulk, -1L);
+      values.get(3, bulk, 2, 3);
+      assertEquals(actualValues.get(3).longValue(), bulk[2]);
+      assertEquals(actualValues.get(4).longValue(), bulk[3]);
+      assertEquals(actualValues.get(5).longValue(), bulk[4]);
+      assertEquals(-1L, bulk[1]);
+      assertEquals(-1L, bulk[5]);
+      values.get(0, bulk, 2, 0);
+      assertEquals(actualValues.get(3).longValue(), bulk[2]);
+    }
+
+    dir.close();
+  }
+
+  public void testBulkGetAcrossMixedBlocks() throws IOException {
+    Directory dir = newDirectory();
+    final int blockShift = 2;
+    long[] expected = {0, 0, 0, 100, 100, 101, 102, 103, 103, 103, 200, 201};
+    final long dataLength;
+    try (IndexOutput metaOut = dir.createOutput("meta", IOContext.DEFAULT);
+        IndexOutput dataOut = dir.createOutput("data", IOContext.DEFAULT)) {
+      DirectMonotonicWriter writer =
+          DirectMonotonicWriter.getInstance(metaOut, dataOut, expected.length, blockShift);
+      for (long value : expected) {
+        writer.add(value);
+      }
+      writer.finish();
+      dataLength = dataOut.getFilePointer();
+    }
+
+    try (IndexInput metaIn = dir.openInput("meta", IOContext.READONCE);
+        IndexInput dataIn = dir.openInput("data", IOContext.DEFAULT)) {
+      DirectMonotonicReader.Meta meta =
+          DirectMonotonicReader.loadMeta(metaIn, expected.length, blockShift);
+      DirectMonotonicReader reader =
+          DirectMonotonicReader.getInstance(meta, dataIn.randomAccessSlice(0, dataLength));
+      long[] actual = new long[10];
+      Arrays.fill(actual, -1L);
+      reader.get(3, actual, 2, 6);
+      for (int i = 0; i < 6; i++) {
+        assertEquals(expected[3 + i], actual[2 + i]);
+        assertEquals(expected[3 + i], reader.get(3 + i));
+      }
+      assertEquals(-1L, actual[1]);
+      assertEquals(-1L, actual[8]);
     }
 
     dir.close();
@@ -189,6 +235,16 @@ public class TestDirectMonotonic extends LuceneTestCase {
       for (int i = 0; i < numValues; ++i) {
         assertEquals(0, values.get(i));
       }
+      long[] bulk = new long[numValues + 2];
+      Arrays.fill(bulk, -1L);
+      values.get(0, bulk, 1, numValues);
+      for (int i = 0; i < numValues; i++) {
+        assertEquals(0, bulk[i + 1]);
+      }
+      assertEquals(-1L, bulk[0]);
+      assertEquals(-1L, bulk[bulk.length - 1]);
+      values.get(0, bulk, 1, 0);
+      assertEquals(0L, bulk[1]);
       assertEquals(0, dataIn.getFilePointer());
     }
 
@@ -263,6 +319,13 @@ public class TestDirectMonotonic extends LuceneTestCase {
     try (Directory dir = newDirectory()) {
       doTestMonotonicBinarySearchAgainstLongArray(
           dir, new long[] {4, 7, 8, 10, 19, 30, 55, 78, 100}, 2);
+    }
+  }
+
+  public void testMonotonicBinarySearchBpv64() throws IOException {
+    try (Directory dir = newDirectory()) {
+      long[] values = {Long.MIN_VALUE, Long.MIN_VALUE + 1, Long.MAX_VALUE - 1, Long.MAX_VALUE};
+      doTestMonotonicBinarySearchAgainstLongArray(dir, values, 3);
     }
   }
 

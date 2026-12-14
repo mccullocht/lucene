@@ -204,6 +204,19 @@ public class DirectReader {
         throw new RuntimeException(e);
       }
     }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          int shift = (int) (idx & 7);
+          dst[dstOffset + i] = (in.readByte(offset + (idx >>> 3)) >>> shift) & 0x1;
+        }
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
   }
 
   static final class DirectPackedReader2 extends LongValues {
@@ -220,6 +233,19 @@ public class DirectReader {
       try {
         int shift = ((int) (index & 3)) << 1;
         return (in.readByte(offset + (index >>> 2)) >>> shift) & 0x3;
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          int shift = ((int) (idx & 3)) << 1;
+          dst[dstOffset + i] = (in.readByte(offset + (idx >>> 2)) >>> shift) & 0x3;
+        }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }
@@ -244,6 +270,19 @@ public class DirectReader {
         throw new RuntimeException(e);
       }
     }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          int shift = (int) (idx & 1) << 2;
+          dst[dstOffset + i] = (in.readByte(offset + (idx >>> 1)) >>> shift) & 0xF;
+        }
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
   }
 
   static final class DirectPackedReader8 extends LongValues {
@@ -259,6 +298,18 @@ public class DirectReader {
     public long get(long index) {
       try {
         return in.readByte(offset + index) & 0xFF;
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readByte(offset + idx) & 0xFF;
+        }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }
@@ -284,6 +335,20 @@ public class DirectReader {
         throw new RuntimeException(e);
       }
     }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          long byteOffset = (idx * 12) >>> 3;
+          int shift = (int) (idx & 1) << 2;
+          dst[dstOffset + i] = (in.readShort(this.offset + byteOffset) >>> shift) & 0xFFF;
+        }
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
   }
 
   static final class DirectPackedReader16 extends LongValues {
@@ -299,6 +364,18 @@ public class DirectReader {
     public long get(long index) {
       try {
         return in.readShort(offset + (index << 1)) & 0xFFFF;
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readShort(offset + (idx << 1)) & 0xFFFF;
+        }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }
@@ -324,6 +401,20 @@ public class DirectReader {
         throw new RuntimeException(e);
       }
     }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          long byteOffset = (idx * 20) >>> 3;
+          int shift = (int) (idx & 1) << 2;
+          dst[dstOffset + i] = (in.readInt(this.offset + byteOffset) >>> shift) & 0xFFFFF;
+        }
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
   }
 
   static final class DirectPackedReader24 extends LongValues {
@@ -339,6 +430,18 @@ public class DirectReader {
     public long get(long index) {
       try {
         return in.readInt(this.offset + index * 3) & 0xFFFFFF;
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readInt(this.offset + idx * 3) & 0xFFFFFF;
+        }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }
@@ -364,6 +467,20 @@ public class DirectReader {
         throw new RuntimeException(e);
       }
     }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          long byteOffset = (idx * 28) >>> 3;
+          int shift = (int) (idx & 1) << 2;
+          dst[dstOffset + i] = (in.readInt(this.offset + byteOffset) >>> shift) & 0xFFFFFFF;
+        }
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
   }
 
   static final class DirectPackedReader32 extends LongValues {
@@ -379,6 +496,18 @@ public class DirectReader {
     public long get(long index) {
       try {
         return in.readInt(this.offset + (index << 2)) & 0xFFFFFFFFL;
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readInt(offset + (idx << 2)) & 0xFFFFFFFFL;
+        }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }
@@ -402,6 +531,18 @@ public class DirectReader {
         throw new RuntimeException(e);
       }
     }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readLong(this.offset + idx * 5) & 0xFFFFFFFFFFL;
+        }
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
   }
 
   static final class DirectPackedReader48 extends LongValues {
@@ -417,6 +558,18 @@ public class DirectReader {
     public long get(long index) {
       try {
         return in.readLong(this.offset + index * 6) & 0xFFFFFFFFFFFFL;
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readLong(this.offset + idx * 6) & 0xFFFFFFFFFFFFL;
+        }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }
@@ -440,6 +593,18 @@ public class DirectReader {
         throw new RuntimeException(e);
       }
     }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readLong(this.offset + idx * 7) & 0xFFFFFFFFFFFFFFL;
+        }
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
   }
 
   static final class DirectPackedReader64 extends LongValues {
@@ -455,6 +620,18 @@ public class DirectReader {
     public long get(long index) {
       try {
         return in.readLong(offset + (index << 3));
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    @Override
+    public void get(long index, long[] dst, int dstOffset, int length) {
+      try {
+        for (int i = 0; i < length; i++) {
+          long idx = index + i;
+          dst[dstOffset + i] = in.readLong(offset + (idx << 3));
+        }
       } catch (IOException e) {
         throw new RuntimeException(e);
       }

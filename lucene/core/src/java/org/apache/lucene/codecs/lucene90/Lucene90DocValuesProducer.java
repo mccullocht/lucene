@@ -51,10 +51,12 @@ import org.apache.lucene.store.DataInput;
 import org.apache.lucene.store.FileTypeHint;
 import org.apache.lucene.store.IndexInput;
 import org.apache.lucene.store.RandomAccessInput;
+import org.apache.lucene.util.ArrayUtil;
 import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.FixedBitSet;
 import org.apache.lucene.util.IOUtils;
 import org.apache.lucene.util.LongValues;
+import org.apache.lucene.util.LongsRef;
 import org.apache.lucene.util.compress.LZ4;
 import org.apache.lucene.util.packed.DirectMonotonicReader;
 import org.apache.lucene.util.packed.DirectReader;
@@ -1522,10 +1524,11 @@ final class Lucene90DocValuesProducer extends DocValuesProducer {
         if (addressesData.length() > 0) {
           addressesData.prefetch(0, 1);
         }
-        final LongValues addresses =
+        final DirectMonotonicReader addresses =
             DirectMonotonicReader.getInstance(entry.addressesMeta, addressesData, merging);
         return new DenseBinaryDocValues(maxDoc) {
           final BytesRef bytes = new BytesRef(new byte[entry.maxLength], 0, entry.maxLength);
+          long[] addressBuffer = LongsRef.EMPTY_LONGS;
 
           @Override
           public BytesRef binaryValue() throws IOException {
@@ -1543,17 +1546,21 @@ final class Lucene90DocValuesProducer extends DocValuesProducer {
               return;
             }
             if (isContiguous(size, docs, docsOffset)) {
-              long firstStart = addresses.get(docs[docsOffset]);
-              long lastEnd = addresses.get(docs[docsOffset + size - 1] + 1L);
-              int totalBytes = (int) (lastEnd - firstStart);
-              byte[] bulk = new byte[totalBytes];
+              final int needed = size + 1;
+              if (addressBuffer.length < needed) {
+                addressBuffer = new long[ArrayUtil.oversize(needed, Long.BYTES)];
+              }
+              addresses.get(docs[docsOffset], addressBuffer, 0, needed);
+              final long firstStart = addressBuffer[0];
+              final int totalBytes = (int) (addressBuffer[size] - firstStart);
+              final byte[] bulk = new byte[totalBytes];
               bytesSlice.readBytes(firstStart, bulk, 0, totalBytes);
-              for (int di = docsOffset, vi = valuesOffset, end = docsOffset + size;
-                  di < end;
-                  di++, vi++) {
-                int offset = (int) (addresses.get(docs[di]) - firstStart);
-                int len = (int) (addresses.get(docs[di] + 1L) - addresses.get(docs[di]));
-                values[vi] = new BytesRef(bulk, offset, len);
+              long cur = firstStart;
+              for (int i = 0; i < size; i++) {
+                final long next = addressBuffer[i + 1];
+                values[valuesOffset + i] =
+                    new BytesRef(bulk, (int) (cur - firstStart), (int) (next - cur));
+                cur = next;
               }
             } else {
               for (int di = docsOffset, vi = valuesOffset, end = docsOffset + size;
