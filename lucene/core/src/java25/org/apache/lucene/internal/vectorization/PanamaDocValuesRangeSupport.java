@@ -17,7 +17,6 @@
 package org.apache.lucene.internal.vectorization;
 
 import jdk.incubator.vector.LongVector;
-import jdk.incubator.vector.VectorMask;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorSpecies;
 import org.apache.lucene.util.FixedBitSet;
@@ -41,32 +40,29 @@ final class PanamaDocValuesRangeSupport implements DocValuesRangeSupport {
       long maxValue,
       FixedBitSet bitSet,
       int offset) {
-    final int vectorLen = LONG_SPECIES.length();
-
-    // Scratch buffer for loading values before SIMD comparison
-    final long[] scratch = new long[vectorLen];
-    final int loopBound = fromDoc + LONG_SPECIES.loopBound(toDoc - fromDoc);
-
-    // SIMD loop: load vectorLen values into scratch, compare all at once
-    for (int d = fromDoc; d < loopBound; d += vectorLen) {
-      for (int i = 0; i < vectorLen; i++) {
-        scratch[i] = values.get(d + i);
-      }
-      LongVector v = LongVector.fromArray(LONG_SPECIES, scratch, 0);
-      VectorMask<Long> inRange =
-          v.compare(VectorOperators.GE, minValue).and(v.compare(VectorOperators.LE, maxValue));
-      long maskBits = inRange.toLong();
-      if (maskBits != 0) {
-        bitSet.orMask(d - offset, maskBits, vectorLen);
-      }
+    if (fromDoc >= toDoc || minValue > maxValue) {
+      return;
     }
-
-    // Scalar tail for remaining docs
-    for (int d = loopBound; d < toDoc; d++) {
-      long v = values.get(d);
-      if (v >= minValue && v <= maxValue) {
-        bitSet.set(d - offset);
+    final long range = maxValue - minValue;
+    final int count = toDoc - fromDoc;
+    final int vectorLen = LONG_SPECIES.length();
+    final long[] scratch = new long[Math.min(64, count)];
+    for (int d = fromDoc; d < toDoc; ) {
+      final int chunk = Math.min(64, toDoc - d);
+      values.get(d, scratch, 0, chunk);
+      final int vecLimit = LONG_SPECIES.loopBound(chunk);
+      long maskBits = 0L;
+      for (int i = 0; i < vecLimit; i += vectorLen) {
+        LongVector v = LongVector.fromArray(LONG_SPECIES, scratch, i);
+        maskBits |= v.sub(minValue).compare(VectorOperators.ULE, range).toLong() << i;
       }
+      for (int i = vecLimit; i < chunk; i++) {
+        maskBits |= (Long.compareUnsigned(scratch[i] - minValue, range) <= 0 ? 1L : 0L) << i;
+      }
+      if (maskBits != 0L) {
+        bitSet.orMask(d - offset, maskBits, chunk);
+      }
+      d += chunk;
     }
   }
 
@@ -81,49 +77,47 @@ final class PanamaDocValuesRangeSupport implements DocValuesRangeSupport {
       FixedBitSet bitSet,
       int offset) {
     assert cardinality > 0 : "cardinality must be positive: " + cardinality;
-    final int vectorLen = LONG_SPECIES.length();
-    final int docsPerVector = vectorLen / cardinality;
-    if (docsPerVector == 0 || vectorLen % cardinality != 0) {
+    if (cardinality == 1) {
+      rangeIntoBitSet(values, fromDoc, toDoc, minValue, maxValue, bitSet, offset);
+      return;
+    }
+    if (fromDoc >= toDoc || minValue > maxValue) {
+      return;
+    }
+    if (cardinality > 32 || toDoc - fromDoc < 2) {
       DocValuesRangeSupport.super.sortedNumericRangeIntoBitSet(
           values, fromDoc, toDoc, cardinality, minValue, maxValue, bitSet, offset);
       return;
     }
 
-    final long[] scratch = new long[vectorLen];
-    final int vectorDocEnd = fromDoc + (toDoc - fromDoc) / docsPerVector * docsPerVector;
-    int doc = fromDoc;
-    for (; doc < vectorDocEnd; doc += docsPerVector) {
-      long valueOffset = (long) doc * cardinality;
-      for (int lane = 0; lane < vectorLen; lane++) {
-        scratch[lane] = values.get(valueOffset + lane);
+    final int vectorLen = LONG_SPECIES.length();
+    final int docsPerBatch = 64 / cardinality;
+    final long[] scratch = new long[docsPerBatch * cardinality];
+    final long range = maxValue - minValue;
+    final long docValueMask = (1L << cardinality) - 1L;
+    for (int doc = fromDoc; doc < toDoc; ) {
+      final int chunkDocs = Math.min(docsPerBatch, toDoc - doc);
+      final int chunkVals = chunkDocs * cardinality;
+      values.get((long) doc * cardinality, scratch, 0, chunkVals);
+      final int vecLimit = LONG_SPECIES.loopBound(chunkVals);
+      long valueMask = 0L;
+      for (int i = 0; i < vecLimit; i += vectorLen) {
+        LongVector v = LongVector.fromArray(LONG_SPECIES, scratch, i);
+        valueMask |= v.sub(minValue).compare(VectorOperators.ULE, range).toLong() << i;
       }
-      LongVector vector = LongVector.fromArray(LONG_SPECIES, scratch, 0);
-      // Flat range check on all lanes. Equivalent to the scalar early-break on sorted values:
-      // a value outside [min,max] that is >= min must be > max, so its lane stays unset, and
-      // collapseToDocMask OR-reduces lanes per doc to match "any value in range" semantics.
-      VectorMask<Long> inRange =
-          vector
-              .compare(VectorOperators.GE, minValue)
-              .and(vector.compare(VectorOperators.LE, maxValue));
-      long docMask = collapseToDocMask(inRange.toLong(), cardinality, docsPerVector);
-      if (docMask != 0) {
-        bitSet.orMask(doc - offset, docMask, docsPerVector);
+      for (int i = vecLimit; i < chunkVals; i++) {
+        valueMask |= (Long.compareUnsigned(scratch[i] - minValue, range) <= 0 ? 1L : 0L) << i;
       }
+      if (valueMask != 0L) {
+        long docMask = 0L;
+        for (int d = 0, bit = 0; d < chunkDocs; d++, bit += cardinality) {
+          if (((valueMask >>> bit) & docValueMask) != 0L) {
+            docMask |= 1L << d;
+          }
+        }
+        bitSet.orMask(doc - offset, docMask, chunkDocs);
+      }
+      doc += chunkDocs;
     }
-
-    DocValuesRangeSupport.super.sortedNumericRangeIntoBitSet(
-        values, doc, toDoc, cardinality, minValue, maxValue, bitSet, offset);
-  }
-
-  private static long collapseToDocMask(long valueMask, int cardinality, int docsPerVector) {
-    final long valueMaskPerDoc = (1L << cardinality) - 1L;
-    long docMask = 0L;
-    for (int d = 0; d < docsPerVector; d++) {
-      long perDoc = (valueMask >>> (d * cardinality)) & valueMaskPerDoc;
-      if (perDoc != 0) {
-        docMask |= 1L << d;
-      }
-    }
-    return docMask;
   }
 }
