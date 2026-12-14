@@ -387,6 +387,40 @@ public class VectorUtilBenchmark {
   }
 
   @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16DotProductVector() {
+    return VectorUtil.dotProduct(shortsA, shortsB);
+  }
+
+  @Benchmark
+  public float fp16CosineScalar() {
+    return VectorUtil.cosine(shortsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16CosineVector() {
+    return VectorUtil.cosine(shortsA, shortsB);
+  }
+
+  @Benchmark
+  public float fp16SquareScalar() {
+    return VectorUtil.squareDistance(shortsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16SquareVector() {
+    return VectorUtil.squareDistance(shortsA, shortsB);
+  }
+
+  @Benchmark
   public float floatSquareScalar() {
     return VectorUtil.squareDistance(floatsA, floatsB);
   }

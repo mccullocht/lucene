@@ -56,7 +56,7 @@ import org.apache.lucene.util.SuppressForbidden;
  */
 final class PanamaVectorUtilSupport implements VectorUtilSupport {
 
-  // Delegate for float16 (short[]) operations until JDK 27 provides Float16Vector support
+  // Fallback for float16 (short[]) operations when integer vectors are unavailable
   private static final DefaultVectorUtilSupport FLOAT16_DELEGATE = new DefaultVectorUtilSupport();
 
   // preferred vector sizes, which can be altered for testing
@@ -68,6 +68,11 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
       VectorSpecies.of(int.class, VectorShape.forBitSize(DOUBLE_SPECIES.vectorBitSize() / 2));
   private static final VectorSpecies<Integer> INT_SPECIES =
       PanamaVectorConstants.PRERERRED_INT_SPECIES;
+  static final int VECTOR_BITSIZE = PanamaVectorConstants.PREFERRED_VECTOR_BITSIZE;
+  private static final VectorSpecies<Short> SHORT_HALF_SPECIES =
+      VECTOR_BITSIZE >= 128
+          ? VectorSpecies.of(short.class, VectorShape.forBitSize(VECTOR_BITSIZE >> 1))
+          : null;
   private static final VectorSpecies<Byte> BYTE_SPECIES;
   private static final VectorSpecies<Short> SHORT_SPECIES;
   private static final VectorSpecies<Byte> BYTE_SPECIES_128 = ByteVector.SPECIES_128;
@@ -77,10 +82,7 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
       ByteVector.SPECIES_MAX.withShape(
           VectorShape.forBitSize(PanamaVectorConstants.PREFERRED_VECTOR_BITSIZE));
 
-  static final int VECTOR_BITSIZE;
-
   static {
-    VECTOR_BITSIZE = PanamaVectorConstants.PREFERRED_VECTOR_BITSIZE;
     FLOAT_SPECIES = INT_SPECIES.withLanes(float.class);
     // compute BYTE/SHORT sizes relative to preferred integer vector size
     if (VECTOR_BITSIZE >= 256) {
@@ -307,21 +309,95 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
     return res1.add(res2).reduceLanes(ADD);
   }
 
-  // float16 (short[]) operations delegate to scalar implementation until JDK 27
+  private static FloatVector float16ToFloat(ShortVector sv) {
+    IntVector u = (IntVector) sv.convertShape(VectorOperators.ZERO_EXTEND_S2I, INT_SPECIES, 0);
+    IntVector em = u.and(0x7FFF);
+    IntVector sign = u.and(0x8000).lanewise(VectorOperators.LSHL, 16);
+    IntVector norm = em.add(0x1C000).lanewise(VectorOperators.LSHL, 13);
+    norm = norm.blend(norm.or(0x7F800000), em.compare(VectorOperators.GE, 0x7C00));
+    IntVector sub = em.or(0x3F000000).reinterpretAsFloats().sub(0.5f).reinterpretAsInts();
+    return norm.blend(sub, em.lt(0x0400)).or(sign).reinterpretAsFloats();
+  }
 
   @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float dotProduct(short[] a, short[] b) {
-    return FLOAT16_DELEGATE.dotProduct(a, b);
+    assert a.length == b.length : "Vector lengths must match";
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.dotProduct(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, a, i));
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      acc = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, acc) : fa.mul(fb).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      res = fma(Float.float16ToFloat(a[i]), Float.float16ToFloat(b[i]), res);
+    }
+    return res;
   }
 
   @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float cosine(short[] a, short[] b) {
-    return FLOAT16_DELEGATE.cosine(a, b);
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.cosine(a, b);
+    }
+
+    FloatVector sum = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm1 = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm2 = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, a, i));
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      sum = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, sum) : fa.mul(fb).add(sum);
+      norm1 = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fa, norm1) : fa.mul(fa).add(norm1);
+      norm2 = Constants.HAS_FAST_VECTOR_FMA ? fb.fma(fb, norm2) : fb.mul(fb).add(norm2);
+    }
+    float sumResult = sum.reduceLanes(ADD);
+    float norm1Result = norm1.reduceLanes(ADD);
+    float norm2Result = norm2.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float va = Float.float16ToFloat(a[i]);
+      float vb = Float.float16ToFloat(b[i]);
+      sumResult = fma(va, vb, sumResult);
+      norm1Result = fma(va, va, norm1Result);
+      norm2Result = fma(vb, vb, norm2Result);
+    }
+    return (float) (sumResult / Math.sqrt((double) norm1Result * (double) norm2Result));
   }
 
   @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float squareDistance(short[] a, short[] b) {
-    return FLOAT16_DELEGATE.squareDistance(a, b);
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.squareDistance(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, a, i));
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      FloatVector diff = fa.sub(fb);
+      acc = Constants.HAS_FAST_VECTOR_FMA ? diff.fma(diff, acc) : diff.mul(diff).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float diff = Float.float16ToFloat(a[i]) - Float.float16ToFloat(b[i]);
+      res = fma(diff, diff, res);
+    }
+    return res;
   }
 
   // Binary functions, these all follow a general pattern like this:
