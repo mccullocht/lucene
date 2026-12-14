@@ -298,14 +298,97 @@ abstract class MemorySegmentIndexInput extends IndexInput implements MemorySegme
 
   @Override
   public final int readVInt() throws IOException {
-    // this can make JVM less confused (see LUCENE-10366)
-    return super.readVInt();
+    try {
+      final long p = curPosition;
+      final int word = curSegment.get(LAYOUT_LE_INT, p);
+      if ((word & 0x80) == 0) {
+        curPosition = p + 1;
+        return word & 0x7F;
+      }
+      if ((word & 0x8000) == 0) {
+        curPosition = p + 2;
+        return (word & 0x7F) | ((word & 0x7F00) >>> 1);
+      }
+      if ((word & 0x80_0000) == 0) {
+        curPosition = p + 3;
+        return (word & 0x7F) | ((word & 0x7F00) >>> 1) | ((word & 0x7F_0000) >>> 2);
+      }
+      if (word >= 0) {
+        curPosition = p + 4;
+        return (word & 0x7F)
+            | ((word & 0x7F00) >>> 1)
+            | ((word & 0x7F_0000) >>> 2)
+            | ((word & 0x7F00_0000) >>> 3);
+      }
+      final byte b4 = curSegment.get(LAYOUT_BYTE, p + 4);
+      curPosition = p + 5;
+      return (word & 0x7F)
+          | ((word & 0x7F00) >>> 1)
+          | ((word & 0x7F_0000) >>> 2)
+          | ((word & 0x7F00_0000) >>> 3)
+          | ((b4 & 0x7F) << 28);
+    } catch (IndexOutOfBoundsException _) {
+      return super.readVInt();
+    } catch (NullPointerException | IllegalStateException e) {
+      throw alreadyClosed(e);
+    }
   }
 
   @Override
   public final long readVLong() throws IOException {
-    // this can make JVM less confused (see LUCENE-10366)
-    return super.readVLong();
+    try {
+      final MemorySegment seg = curSegment;
+      final long p = curPosition;
+      final int word = seg.get(LAYOUT_LE_INT, p);
+      if ((word & 0x80) == 0) {
+        curPosition = p + 1;
+        return word & 0x7F;
+      }
+      if ((word & 0x8000) == 0) {
+        curPosition = p + 2;
+        return (word & 0x7F) | ((word & 0x7F00) >>> 1);
+      }
+      if ((word & 0x80_0000) == 0) {
+        curPosition = p + 3;
+        return (word & 0x7F) | ((word & 0x7F00) >>> 1) | ((word & 0x7F_0000) >>> 2);
+      }
+      if (word >= 0) {
+        curPosition = p + 4;
+        return (word & 0x7F)
+            | ((word & 0x7F00) >>> 1)
+            | ((word & 0x7F_0000) >>> 2)
+            | ((word & 0x7F00_0000) >>> 3);
+      }
+      final int low28 =
+          (word & 0x7F)
+              | ((word & 0x7F00) >>> 1)
+              | ((word & 0x7F_0000) >>> 2)
+              | ((word & 0x7F00_0000) >>> 3);
+      final byte b4 = seg.get(LAYOUT_BYTE, p + 4);
+      final long low35 = low28 | ((long) (b4 & 0x7F) << 28);
+      if (b4 >= 0) {
+        curPosition = p + 5;
+        return low35;
+      }
+      return readVLongSlow(seg, p + 5, low35);
+    } catch (IndexOutOfBoundsException _) {
+      return super.readVLong();
+    } catch (NullPointerException | IllegalStateException e) {
+      throw alreadyClosed(e);
+    }
+  }
+
+  private long readVLongSlow(MemorySegment seg, long p, long low35) {
+    long value = low35;
+    for (int shift = 35; shift < 64; shift += 7) {
+      final byte b = seg.get(LAYOUT_BYTE, p++);
+      value |= (long) (b & 0x7F) << shift;
+      if (b >= 0) {
+        break;
+      }
+    }
+    curPosition = p;
+    return value;
   }
 
   @Override

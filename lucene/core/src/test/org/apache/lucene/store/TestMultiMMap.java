@@ -19,6 +19,7 @@ package org.apache.lucene.store;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import org.apache.lucene.tests.store.BaseChunkedDirectoryTestCase;
@@ -101,6 +102,7 @@ public class TestMultiMMap extends BaseChunkedDirectoryTestCase {
         () -> {
           three.readVInt();
         });
+    expectThrows(AlreadyClosedException.class, one::readVLong);
 
     two.close();
     three.close();
@@ -192,6 +194,154 @@ public class TestMultiMMap extends BaseChunkedDirectoryTestCase {
       ii.close();
       mmapDir.close();
     }
+  }
+
+  public void testVIntAndVLongAcrossChunkBoundaries() throws Exception {
+    int[] vInts = {
+      0,
+      1,
+      127,
+      128,
+      16383,
+      16384,
+      (1 << 21) - 1,
+      1 << 21,
+      (1 << 28) - 1,
+      1 << 28,
+      Integer.MAX_VALUE,
+      Integer.MIN_VALUE,
+      -1
+    };
+    long[] vLongs = {
+      0,
+      127,
+      128,
+      (1L << 14) - 1,
+      1L << 14,
+      (1L << 21) - 1,
+      1L << 21,
+      (1L << 28) - 1,
+      1L << 28,
+      (1L << 35) - 1,
+      1L << 35,
+      (1L << 42) - 1,
+      1L << 42,
+      (1L << 49) - 1,
+      1L << 49,
+      (1L << 56) - 1,
+      1L << 56,
+      Long.MAX_VALUE,
+      Long.MIN_VALUE,
+      -1
+    };
+    int caseCount = (vInts.length + vLongs.length) * 8;
+    byte[] bytes = new byte[caseCount * 32 + 32];
+    int caseIndex = 0;
+    for (int trailing = 0; trailing <= 7; trailing++) {
+      for (int value : vInts) {
+        byte[] encoded = encodeVInt(value);
+        int position = caseIndex++ * 32 + 16 - trailing;
+        System.arraycopy(encoded, 0, bytes, position, encoded.length);
+      }
+      for (long value : vLongs) {
+        byte[] encoded = encodeZLong(value);
+        int position = caseIndex++ * 32 + 16 - trailing;
+        System.arraycopy(encoded, 0, bytes, position, encoded.length);
+      }
+    }
+
+    try (Directory dir = getDirectory(createTempDir(), 16)) {
+      try (IndexOutput out = dir.createOutput("varints", IOContext.DEFAULT)) {
+        out.writeBytes(bytes, bytes.length);
+      }
+      try (IndexInput input = dir.openInput("varints", IOContext.DEFAULT)) {
+        caseIndex = 0;
+        for (int trailing = 0; trailing <= 7; trailing++) {
+          for (int value : vInts) {
+            int position = caseIndex++ * 32 + 16 - trailing;
+            input.seek(position);
+            assertEquals(value, input.readVInt());
+            assertEquals(position + encodeVInt(value).length, input.getFilePointer());
+          }
+          for (long value : vLongs) {
+            int position = caseIndex++ * 32 + 16 - trailing;
+            input.seek(position);
+            assertEquals(value, input.readZLong());
+            assertEquals(position + encodeZLong(value).length, input.getFilePointer());
+          }
+        }
+      }
+    }
+  }
+
+  public void testRandomizedVariableLengthInputs() throws Exception {
+    final int count = 10_000;
+    byte[] bytes = new byte[count * 12];
+    ByteArrayDataOutput output = new ByteArrayDataOutput(bytes);
+    byte[] types = new byte[count];
+    long[] values = new long[count];
+    int[] endPositions = new int[count];
+    for (int i = 0; i < count; i++) {
+      int type = random().nextInt(3);
+      types[i] = (byte) type;
+      if (type == 0) {
+        int value = random().nextInt();
+        values[i] = value;
+        output.writeByte((byte) type);
+        output.writeVInt(value);
+      } else if (type == 1) {
+        long value = random().nextLong() & Long.MAX_VALUE;
+        values[i] = value;
+        output.writeByte((byte) type);
+        output.writeVLong(value);
+      } else {
+        long value = random().nextLong();
+        values[i] = value;
+        output.writeByte((byte) type);
+        output.writeZLong(value);
+      }
+      endPositions[i] = output.getPosition();
+    }
+    byte[] encoded = Arrays.copyOf(bytes, output.getPosition());
+
+    try (Directory dir = getDirectory(createTempDir(), 16)) {
+      try (IndexOutput file = dir.createOutput("random", IOContext.DEFAULT)) {
+        file.writeBytes(encoded, encoded.length);
+      }
+      try (IndexInput mmapInput = dir.openInput("random", IOContext.DEFAULT)) {
+        ByteArrayDataInput arrayInput = new ByteArrayDataInput(encoded);
+        for (int i = 0; i < count; i++) {
+          assertEquals(types[i], arrayInput.readByte());
+          assertEquals(types[i], mmapInput.readByte());
+          if (types[i] == 0) {
+            assertEquals((int) values[i], arrayInput.readVInt());
+            assertEquals((int) values[i], mmapInput.readVInt());
+          } else if (types[i] == 1) {
+            assertEquals(values[i], arrayInput.readVLong());
+            assertEquals(values[i], mmapInput.readVLong());
+          } else {
+            assertEquals(values[i], arrayInput.readZLong());
+            assertEquals(values[i], mmapInput.readZLong());
+          }
+          assertEquals(endPositions[i], arrayInput.getPosition());
+          assertEquals(endPositions[i], mmapInput.getFilePointer());
+        }
+      }
+    }
+  }
+
+  private static byte[] encodeVInt(int value) throws IOException {
+    byte[] bytes = new byte[5];
+    ByteArrayDataOutput output = new ByteArrayDataOutput(bytes);
+    output.writeVInt(value);
+    return Arrays.copyOf(bytes, output.getPosition());
+  }
+
+  private static byte[] encodeZLong(long value) throws IOException {
+    byte[] bytes = new byte[10];
+    ByteArrayDataOutput output = new ByteArrayDataOutput(bytes);
+    output.writeZLong(value);
+    return Arrays.copyOf(bytes, output.getPosition());
   }
 
   private static void assertCorrectImpl(boolean isSingle, IndexInput ii) {
