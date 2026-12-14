@@ -70,6 +70,112 @@ public class TestVectorScorer extends LuceneTestCase {
         MEMSEG_SCORER.getClass() != DEFAULT_SCORER.getClass());
   }
 
+  public void testByteBulkScorerEdgeDimensions() throws IOException {
+    List<Integer> dimensions =
+        List.of(1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 1024);
+    List<Integer> batchSizes = List.of(0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16);
+    for (int dims : dimensions) {
+      int size = 16;
+      byte[][] vectors = new byte[size][dims];
+      for (int ord = 0; ord < size; ord++) {
+        for (int i = 0; i < dims; i++) {
+          vectors[ord][i] = (ord + i) % 2 == 0 ? Byte.MIN_VALUE : Byte.MAX_VALUE;
+        }
+      }
+      try (Directory dir =
+          new MMapDirectory(
+              createTempDir("byteBulk"), dims == 33 ? 16 : MMapDirectory.DEFAULT_MAX_CHUNK_SIZE)) {
+        String file = "bulk-" + dims;
+        try (IndexOutput out = dir.createOutput(file, IOContext.DEFAULT)) {
+          for (byte[] vector : vectors) out.writeBytes(vector, 0, vector.length);
+        }
+        try (IndexInput in = dir.openInput(file, IOContext.DEFAULT)) {
+          for (var sim : List.of(COSINE, DOT_PRODUCT, EUCLIDEAN, MAXIMUM_INNER_PRODUCT)) {
+            var values = vectorValues(dims, size, in, sim);
+            var direct = MEMSEG_SCORER.getRandomVectorScorer(sim, values, vectors[0]);
+            var expected = DEFAULT_SCORER.getRandomVectorScorer(sim, values, vectors[0]);
+            var supplier = MEMSEG_SCORER.getRandomVectorScorerSupplier(sim, values);
+            var updateable = supplier.scorer();
+            updateable.setScoringOrdinal(0);
+            var copied = supplier.copy().scorer();
+            copied.setScoringOrdinal(0);
+            int[] nodes = new int[16];
+            for (int i = 0; i < nodes.length; i++) nodes[i] = (i * 7) % size;
+            for (int count : batchSizes) {
+              float[] directScores = new float[count + 1];
+              float[] supplierScores = new float[count + 1];
+              Arrays.fill(directScores, -12345f);
+              Arrays.fill(supplierScores, -12345f);
+              if (count == 0) {
+                assertEquals(Float.NEGATIVE_INFINITY, direct.bulkScore(null, null, 0), 0f);
+                assertEquals(Float.NEGATIVE_INFINITY, updateable.bulkScore(null, null, 0), 0f);
+                assertEquals(Float.NEGATIVE_INFINITY, copied.bulkScore(null, null, 0), 0f);
+                continue;
+              }
+              float maxDirect = direct.bulkScore(nodes, directScores, count);
+              float maxSupplier = updateable.bulkScore(nodes, supplierScores, count);
+              float maxCopy = copied.bulkScore(nodes, new float[count], count);
+              assertEquals(maxDirect, maxSupplier, 0f);
+              assertEquals(maxDirect, maxCopy, 0f);
+              for (int i = 0; i < count; i++) {
+                float scalar = direct.score(nodes[i]);
+                assertEquals(scalar, directScores[i], sim == COSINE ? 1e-5f : 0f);
+                assertEquals(scalar, supplierScores[i], sim == COSINE ? 1e-5f : 0f);
+                assertEquals(expected.score(nodes[i]), directScores[i], sim == COSINE ? 1e-5f : 0f);
+              }
+              assertEquals(-12345f, directScores[count], 0f);
+              assertEquals(-12345f, supplierScores[count], 0f);
+              float expectedMax = Float.NEGATIVE_INFINITY;
+              for (int i = 0; i < count; i++) expectedMax = Math.max(expectedMax, directScores[i]);
+              assertEquals(maxDirect, expectedMax, 0f);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  public void testMaximumInnerProductBulkScoreMatchesScalarBeyondFloatPrecision()
+      throws IOException {
+    int dims = 1025;
+    int size = 5;
+    byte[] vector = new byte[dims];
+    Arrays.fill(vector, 0, dims - 1, Byte.MIN_VALUE);
+    vector[dims - 1] = 1;
+    byte[][] vectors = new byte[size][dims];
+    for (byte[] candidate : vectors) System.arraycopy(vector, 0, candidate, 0, dims);
+
+    try (Directory dir = new MMapDirectory(createTempDir("maxInnerProductBulk"))) {
+      String file = "vectors";
+      try (IndexOutput out = dir.createOutput(file, IOContext.DEFAULT)) {
+        for (byte[] candidate : vectors) out.writeBytes(candidate, 0, candidate.length);
+      }
+      try (IndexInput in = dir.openInput(file, IOContext.DEFAULT)) {
+        var values = vectorValues(dims, size, in, MAXIMUM_INNER_PRODUCT);
+        int[] nodes = {0, 1, 2, 3, 4};
+        float[] directScores = new float[size];
+        float[] supplierScores = new float[size];
+
+        var direct = MEMSEG_SCORER.getRandomVectorScorer(MAXIMUM_INNER_PRODUCT, values, vector);
+        direct.bulkScore(nodes, directScores, size);
+
+        var supplier = MEMSEG_SCORER.getRandomVectorScorerSupplier(MAXIMUM_INNER_PRODUCT, values);
+        var updateable = supplier.scorer();
+        updateable.setScoringOrdinal(0);
+        updateable.bulkScore(nodes, supplierScores, size);
+
+        for (int i = 0; i < size; i++) {
+          assertEquals(
+              Float.floatToRawIntBits(direct.score(nodes[i])),
+              Float.floatToRawIntBits(directScores[i]));
+          assertEquals(
+              Float.floatToRawIntBits(updateable.score(nodes[i])),
+              Float.floatToRawIntBits(supplierScores[i]));
+        }
+      }
+    }
+  }
+
   public void testSimpleScorer() throws IOException {
     testSimpleScorer(MMapDirectory.DEFAULT_MAX_CHUNK_SIZE);
   }
