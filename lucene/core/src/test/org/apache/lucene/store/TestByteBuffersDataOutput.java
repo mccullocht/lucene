@@ -38,6 +38,111 @@ public final class TestByteBuffersDataOutput extends BaseDataOutputTestCase<Byte
     return instance.toArrayCopy();
   }
 
+  public void testWriteStringVIntBoundaries() throws IOException {
+    int[] charCounts = {0, 1, 42, 43, 127, 128, 5461, 5462, 16383, 16384};
+    for (int allocation = 0; allocation < 3; allocation++) {
+      final int allocationType = allocation;
+      // Validate each string on a fresh output so each VInt and payload is read directly.
+      for (int charCount : charCounts) {
+        for (int kind = 0; kind < 6; kind++) {
+          ByteBuffersDataOutput single =
+              new ByteBuffersDataOutput(
+                  16,
+                  16,
+                  size -> {
+                    if (allocationType == 0) {
+                      return ByteBuffer.allocate(size);
+                    }
+                    if (allocationType == 1) {
+                      ByteBuffer buffer = ByteBuffer.allocate(size + 9);
+                      buffer.position(5);
+                      buffer.limit(5 + size);
+                      return buffer.slice();
+                    }
+                    return ByteBuffer.allocateDirect(size);
+                  },
+                  ByteBuffersDataOutput.NO_REUSE);
+          String value = stringOfKind(charCount, kind);
+          single.writeString(value);
+          if (allocationType == 2) {
+            assertFalse(single.toWritableBufferList().get(0).hasArray());
+          } else if (allocationType == 1) {
+            assertEquals(5, single.toWritableBufferList().get(0).arrayOffset());
+          }
+          assertEquals(normalizeSurrogates(value), single.toDataInput().readString());
+        }
+      }
+    }
+  }
+
+  public void testWriteStringNearFullBlockFallback() throws IOException {
+    for (int allocation = 0; allocation < 2; allocation++) {
+      final boolean direct = allocation == 1;
+      ByteBuffersDataOutput output =
+          new ByteBuffersDataOutput(
+              6,
+              6,
+              direct ? ByteBuffer::allocateDirect : ByteBuffer::allocate,
+              ByteBuffersDataOutput.NO_REUSE);
+      output.writeBytes(new byte[39]);
+      String value = "a".repeat(20);
+      output.writeString(value);
+      ByteBuffersDataInput input = output.toDataInput();
+      input.skipBytes(39);
+      assertEquals(value, input.readString());
+    }
+  }
+
+  private static String stringOfKind(int charCount, int kind) {
+    StringBuilder value = new StringBuilder(charCount);
+    switch (kind) {
+      case 0 -> value.append("a".repeat(charCount));
+      case 1 -> value.append(String.valueOf((char) 0x00e9).repeat(charCount));
+      case 2 -> value.append(String.valueOf((char) 0x4e2d).repeat(charCount));
+      case 3 -> {
+        for (int i = 0; i + 1 < charCount; i += 2) {
+          value.append((char) 0xd83d).append((char) 0xde00);
+        }
+        if ((charCount & 1) != 0) {
+          value.append('a');
+        }
+      }
+      case 4 -> value.append(String.valueOf((char) 0xd800).repeat(charCount));
+      case 5 -> {
+        if (charCount > 0) {
+          value.append((char) 0xdc00);
+        }
+        if (charCount > 1) {
+          value.append((char) 0xd800);
+        }
+        if (charCount > 2) {
+          value.append("a".repeat(charCount - 2));
+        }
+      }
+      default -> throw new AssertionError(kind);
+    }
+    return value.toString();
+  }
+
+  private static String normalizeSurrogates(String value) {
+    StringBuilder normalized = new StringBuilder(value.length());
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (Character.isHighSurrogate(c)) {
+        if (i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) {
+          normalized.append(c).append(value.charAt(++i));
+        } else {
+          normalized.append((char) 0xfffd);
+        }
+      } else if (Character.isLowSurrogate(c)) {
+        normalized.append((char) 0xfffd);
+      } else {
+        normalized.append(c);
+      }
+    }
+    return normalized.toString();
+  }
+
   public void testReuse() throws IOException {
     AtomicInteger allocations = new AtomicInteger(0);
     ByteBuffersDataOutput.ByteBufferRecycler reuser =

@@ -84,6 +84,7 @@
 
 package org.apache.lucene.util;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.apache.lucene.tests.util.LuceneTestCase;
 import org.apache.lucene.tests.util.TestUtil;
@@ -277,6 +278,88 @@ public class TestUnicodeUtil extends LuceneTestCase {
       cRef.copyUTF8Bytes(ref);
       assertEquals(cRef.toString(), unicode);
     }
+  }
+
+  public void testUtf16ToUtf8FastPathsAndBoundaries() {
+    int[] lengths = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 100};
+    for (int length : lengths) {
+      assertUtf16Encoding("a".repeat(length));
+      for (int position : new int[] {0, 1, 2, 3, 4, length - 1}) {
+        if (position >= 0 && position < length) {
+          char[] chars = "a".repeat(length).toCharArray();
+          chars[position] = (char) 0x00e9;
+          assertUtf16Encoding(new String(chars));
+          chars[position] = (char) 0x4e2d;
+          assertUtf16Encoding(new String(chars));
+        }
+      }
+      if (length >= 5) {
+        char[] chars = "a".repeat(length).toCharArray();
+        chars[3] = (char) 0xd83d;
+        chars[4] = (char) 0xde00;
+        assertUtf16Encoding(new String(chars));
+      }
+      if (length > 0) {
+        char[] chars = "a".repeat(length).toCharArray();
+        chars[0] = (char) 0xdc00;
+        assertUtf16Encoding(new String(chars));
+        chars[0] = (char) 0xd800;
+        assertUtf16Encoding(new String(chars));
+        if (length >= 2) {
+          chars[0] = (char) 0xdc00;
+          chars[1] = (char) 0xd800;
+          assertUtf16Encoding(new String(chars));
+        }
+        chars[length - 1] = (char) 0xd800;
+        assertUtf16Encoding(new String(chars));
+      }
+    }
+  }
+
+  private void assertUtf16Encoding(String value) {
+    String normalized = normalizeSurrogates(value);
+    byte[] expected = normalized.getBytes(StandardCharsets.UTF_8);
+    char[] source = ("xy" + value + "z").toCharArray();
+    byte[] charArrayOutput = new byte[expected.length + 2];
+    int charArrayLength = UnicodeUtil.UTF16toUTF8(source, 2, value.length(), charArrayOutput);
+    assertEquals(expected.length, charArrayLength);
+    assertArrayEquals(expected, Arrays.copyOf(charArrayOutput, charArrayLength));
+
+    byte[] stringOutput = new byte[expected.length + 9];
+    Arrays.fill(stringOutput, (byte) 0x55);
+    int stringEnd = UnicodeUtil.UTF16toUTF8("xy" + value + "z", 2, value.length(), stringOutput, 5);
+    assertEquals(5 + expected.length, stringEnd);
+    assertArrayEquals(expected, Arrays.copyOfRange(stringOutput, 5, stringEnd));
+    assertEquals((byte) 0x55, stringOutput[4]);
+    assertEquals((byte) 0x55, stringOutput[stringEnd]);
+
+    StringBuilder builder = new StringBuilder("xy").append(value).append('z');
+    byte[] builderOutput = new byte[expected.length + 9];
+    int builderEnd = UnicodeUtil.UTF16toUTF8(builder, 2, value.length(), builderOutput, 5);
+    assertEquals(5 + expected.length, builderEnd);
+    assertArrayEquals(expected, Arrays.copyOfRange(builderOutput, 5, builderEnd));
+    assertEquals(
+        expected.length, UnicodeUtil.calcUTF16toUTF8Length("xy" + value + "z", 2, value.length()));
+    assertEquals(expected.length, UnicodeUtil.calcUTF16toUTF8Length(builder, 2, value.length()));
+  }
+
+  private static String normalizeSurrogates(String value) {
+    StringBuilder normalized = new StringBuilder(value.length());
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (Character.isHighSurrogate(c)) {
+        if (i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) {
+          normalized.append(c).append(value.charAt(++i));
+        } else {
+          normalized.append((char) 0xfffd);
+        }
+      } else if (Character.isLowSurrogate(c)) {
+        normalized.append((char) 0xfffd);
+      } else {
+        normalized.append(c);
+      }
+    }
+    return normalized.toString();
   }
 
   public void testCalcUTF16toUTF8Length() {
