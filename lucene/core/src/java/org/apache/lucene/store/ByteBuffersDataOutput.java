@@ -415,11 +415,6 @@ public final class ByteBuffersDataOutput extends DataOutput implements Accountab
     try {
       final int charCount = v.length();
       ByteBuffer currentBlock = this.currentBlock;
-
-      // Fast path for short strings (charCount <= 42): the VInt length prefix is guaranteed to be 1
-      // byte,
-      // so we can encode directly and backfill the length without computing the UTF-8 byte count
-      // upfront.
       if (charCount <= UnicodeUtil.MAX_CHARS_FOR_1_BYTE_VINT
           && currentBlock.hasArray()
           && currentBlock.remaining() >= 1 + charCount * UnicodeUtil.MAX_UTF8_BYTES_PER_CHAR) {
@@ -432,20 +427,64 @@ public final class ByteBuffersDataOutput extends DataOutput implements Accountab
         currentBlock.position(startingPos + 1 + byteLen);
         return;
       }
-
-      final int byteLen = UnicodeUtil.calcUTF16toUTF8Length(v, 0, charCount);
-      writeVInt(byteLen);
-      currentBlock = this.currentBlock;
-      if (currentBlock.hasArray() && currentBlock.remaining() >= byteLen) {
-        int startingPos = currentBlock.position();
-        UnicodeUtil.UTF16toUTF8(
-            v, 0, charCount, currentBlock.array(), currentBlock.arrayOffset() + startingPos);
-        currentBlock.position(startingPos + byteLen);
-      } else {
-        writeLongString(byteLen, v);
-      }
+      writeStringSlow(v, charCount, currentBlock);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
+    }
+  }
+
+  private void writeStringSlow(String v, int charCount, ByteBuffer currentBlock)
+      throws IOException {
+    if (charCount < 16_384 && currentBlock.hasArray()) {
+      final int minPrefix = charCount < 128 ? 1 : 2;
+      final int maxPrefix = charCount <= 5_461 ? 2 : 3;
+      if (currentBlock.remaining() >= maxPrefix + charCount * UnicodeUtil.MAX_UTF8_BYTES_PER_CHAR) {
+        final byte[] array = currentBlock.array();
+        final int startingPos = currentBlock.position();
+        final int off = currentBlock.arrayOffset() + startingPos;
+        final int encodedEnd = UnicodeUtil.UTF16toUTF8(v, 0, charCount, array, off + minPrefix);
+        final int byteLen = encodedEnd - (off + minPrefix);
+        if (minPrefix == 1) {
+          if (byteLen < 128) {
+            array[off] = (byte) byteLen;
+            currentBlock.position(startingPos + 1 + byteLen);
+            return;
+          }
+          System.arraycopy(array, off + 1, array, off + 2, byteLen);
+          array[off] = (byte) ((byteLen & 0x7F) | 0x80);
+          array[off + 1] = (byte) (byteLen >>> 7);
+          currentBlock.position(startingPos + 2 + byteLen);
+          return;
+        }
+        if (byteLen < 16_384) {
+          array[off] = (byte) ((byteLen & 0x7F) | 0x80);
+          array[off + 1] = (byte) (byteLen >>> 7);
+          currentBlock.position(startingPos + 2 + byteLen);
+          return;
+        }
+        System.arraycopy(array, off + 2, array, off + 3, byteLen);
+        array[off] = (byte) ((byteLen & 0x7F) | 0x80);
+        array[off + 1] = (byte) (((byteLen >>> 7) & 0x7F) | 0x80);
+        array[off + 2] = (byte) (byteLen >>> 14);
+        currentBlock.position(startingPos + 3 + byteLen);
+        return;
+      }
+    }
+
+    writeStringFallback(v, charCount);
+  }
+
+  private void writeStringFallback(String v, int charCount) throws IOException {
+    final int byteLen = UnicodeUtil.calcUTF16toUTF8Length(v, 0, charCount);
+    writeVInt(byteLen);
+    final ByteBuffer currentBlock = this.currentBlock;
+    if (currentBlock.hasArray() && currentBlock.remaining() >= byteLen) {
+      int startingPos = currentBlock.position();
+      UnicodeUtil.UTF16toUTF8(
+          v, 0, charCount, currentBlock.array(), currentBlock.arrayOffset() + startingPos);
+      currentBlock.position(startingPos + byteLen);
+    } else {
+      writeLongString(byteLen, v);
     }
   }
 

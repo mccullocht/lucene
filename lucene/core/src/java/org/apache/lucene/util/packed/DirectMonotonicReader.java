@@ -139,16 +139,33 @@ public final class DirectMonotonicReader extends LongValues {
     return mins[block] + (long) (avgs[block] * blockIndex) + delta;
   }
 
-  /** Get lower/upper bounds for the value at a given index without hitting the direct reader. */
-  private long[] getBounds(long index) {
-    final int block = Math.toIntExact(index >>> blockShift);
-    final long blockIndex = index & blockMask;
-    final long lowerBound = mins[block] + (long) (avgs[block] * blockIndex);
-    final long upperBound = lowerBound + (1L << bpvs[block]) - 1;
-    if (bpvs[block] == 64 || upperBound < lowerBound) { // overflow
-      return new long[] {Long.MIN_VALUE, Long.MAX_VALUE};
-    } else {
-      return new long[] {lowerBound, upperBound};
+  @Override
+  public void get(long startIndex, long[] dst, int dstOffset, int length) {
+    int out = dstOffset;
+    int remaining = length;
+    long idx = startIndex;
+    while (remaining > 0) {
+      final int block = (int) (idx >>> blockShift);
+      final long blockIndex = idx & blockMask;
+      // blockMask can be Long.MAX_VALUE when blockShift == 63, so avoid adding one until safe.
+      final long maxInBlock = blockMask - blockIndex;
+      final int chunk = (maxInBlock >= remaining - 1) ? remaining : (int) (maxInBlock + 1);
+      final long min = mins[block];
+      final float avg = avgs[block];
+      final LongValues reader = readers[block];
+      if (reader == LongValues.ZEROES) {
+        for (int i = 0; i < chunk; i++) {
+          dst[out + i] = min + (long) (avg * (blockIndex + i));
+        }
+      } else {
+        reader.get(blockIndex, dst, out, chunk);
+        for (int i = 0; i < chunk; i++) {
+          dst[out + i] += min + (long) (avg * (blockIndex + i));
+        }
+      }
+      out += chunk;
+      idx += chunk;
+      remaining -= chunk;
     }
   }
 
@@ -169,10 +186,17 @@ public final class DirectMonotonicReader extends LongValues {
       final long mid = (lo + hi) >>> 1;
       // Try to run as many iterations of the binary search as possible without
       // hitting the direct readers, since they might hit a page fault.
-      final long[] bounds = getBounds(mid);
-      if (bounds[1] < key) {
+      final int block = Math.toIntExact(mid >>> blockShift);
+      final long blockIndex = mid & blockMask;
+      long lowerBound = mins[block] + (long) (avgs[block] * blockIndex);
+      long upperBound = lowerBound + (1L << bpvs[block]) - 1;
+      if (bpvs[block] == 64 || upperBound < lowerBound) { // overflow
+        lowerBound = Long.MIN_VALUE;
+        upperBound = Long.MAX_VALUE;
+      }
+      if (upperBound < key) {
         lo = mid + 1;
-      } else if (bounds[0] > key) {
+      } else if (lowerBound > key) {
         hi = mid - 1;
       } else {
         final long midVal = get(mid);

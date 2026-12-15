@@ -612,12 +612,27 @@ final class NativeVectorUtilSupport implements VectorUtilSupport {
   }
 
   @Override
+  public float dotProduct(float[] a, short[] b) {
+    return delegateVectorUtilSupport.dotProduct(a, b);
+  }
+
+  @Override
   public float cosine(short[] v1, short[] v2) {
     return delegateVectorUtilSupport.cosine(v1, v2);
   }
 
   @Override
+  public float cosine(float[] v1, short[] v2) {
+    return delegateVectorUtilSupport.cosine(v1, v2);
+  }
+
+  @Override
   public float squareDistance(short[] a, short[] b) {
+    return delegateVectorUtilSupport.squareDistance(a, b);
+  }
+
+  @Override
+  public float squareDistance(float[] a, short[] b) {
     return delegateVectorUtilSupport.squareDistance(a, b);
   }
 

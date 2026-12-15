@@ -63,8 +63,8 @@ public final class ByteBuffersDataInput extends DataInput
     this.floatBuffers = new FloatBuffer[blocks.length * Float.BYTES];
     this.longBuffers = new LongBuffer[blocks.length * Long.BYTES];
     if (blocks.length == 1) {
-      this.blockBits = 32;
-      this.blockMask = ~0;
+      this.blockBits = 31;
+      this.blockMask = Integer.MAX_VALUE;
     } else {
       final int blockBytes = determineBlockPage(buffers);
       this.blockBits = Integer.numberOfTrailingZeros(blockBytes);
@@ -168,38 +168,47 @@ public final class ByteBuffersDataInput extends DataInput
 
   @Override
   public short readShort() throws IOException {
-    int blockOffset = blockOffset(pos);
-    if (blockOffset + Short.BYTES <= blockMask) {
-      short v = blocks[blockIndex(pos)].getShort(blockOffset);
-      pos += Short.BYTES;
-      return v;
-    } else {
-      return super.readShort();
+    final long bi = pos >>> blockBits;
+    if (bi < blocks.length) {
+      final ByteBuffer block = blocks[(int) bi];
+      final int blockOffset = (int) pos & blockMask;
+      if (blockOffset <= block.limit() - Short.BYTES) {
+        short v = block.getShort(blockOffset);
+        pos += Short.BYTES;
+        return v;
+      }
     }
+    return super.readShort();
   }
 
   @Override
   public int readInt() throws IOException {
-    int blockOffset = blockOffset(pos);
-    if (blockOffset + Integer.BYTES <= blockMask) {
-      int v = blocks[blockIndex(pos)].getInt(blockOffset);
-      pos += Integer.BYTES;
-      return v;
-    } else {
-      return super.readInt();
+    final long bi = pos >>> blockBits;
+    if (bi < blocks.length) {
+      final ByteBuffer block = blocks[(int) bi];
+      final int blockOffset = (int) pos & blockMask;
+      if (blockOffset <= block.limit() - Integer.BYTES) {
+        int v = block.getInt(blockOffset);
+        pos += Integer.BYTES;
+        return v;
+      }
     }
+    return super.readInt();
   }
 
   @Override
   public long readLong() throws IOException {
-    int blockOffset = blockOffset(pos);
-    if (blockOffset + Long.BYTES <= blockMask) {
-      long v = blocks[blockIndex(pos)].getLong(blockOffset);
-      pos += Long.BYTES;
-      return v;
-    } else {
-      return super.readLong();
+    final long bi = pos >>> blockBits;
+    if (bi < blocks.length) {
+      final ByteBuffer block = blocks[(int) bi];
+      final int blockOffset = (int) pos & blockMask;
+      if (blockOffset <= block.limit() - Long.BYTES) {
+        long v = block.getLong(blockOffset);
+        pos += Long.BYTES;
+        return v;
+      }
     }
+    return super.readLong();
   }
 
   @Override
@@ -243,53 +252,74 @@ public final class ByteBuffersDataInput extends DataInput
 
   @Override
   public short readShort(long pos) {
-    long absPos = offset + pos;
-    int blockOffset = blockOffset(absPos);
-    if (blockOffset + Short.BYTES <= blockMask) {
-      return blocks[blockIndex(absPos)].getShort(blockOffset);
-    } else {
-      return (short) ((readByte(pos) & 0xFF) | (readByte(pos + 1) & 0xFF) << 8);
+    final long absPos = offset + pos;
+    final long bi = absPos >>> blockBits;
+    if (bi < blocks.length) {
+      final ByteBuffer block = blocks[(int) bi];
+      final int blockOffset = (int) absPos & blockMask;
+      if (blockOffset <= block.limit() - Short.BYTES) {
+        return block.getShort(blockOffset);
+      }
     }
+    return readShortSlow(pos);
+  }
+
+  private short readShortSlow(long pos) {
+    return (short) ((readByte(pos) & 0xFF) | (readByte(pos + 1) & 0xFF) << 8);
   }
 
   @Override
   public int readInt(long pos) {
-    long absPos = offset + pos;
-    int blockOffset = blockOffset(absPos);
-    if (blockOffset + Integer.BYTES <= blockMask) {
-      return blocks[blockIndex(absPos)].getInt(blockOffset);
-    } else {
-      return ((readByte(pos) & 0xFF)
-          | (readByte(pos + 1) & 0xFF) << 8
-          | (readByte(pos + 2) & 0xFF) << 16
-          | (readByte(pos + 3) << 24));
+    final long absPos = offset + pos;
+    final long bi = absPos >>> blockBits;
+    if (bi < blocks.length) {
+      final ByteBuffer block = blocks[(int) bi];
+      final int blockOffset = (int) absPos & blockMask;
+      if (blockOffset <= block.limit() - Integer.BYTES) {
+        return block.getInt(blockOffset);
+      }
     }
+    return readIntSlow(pos);
+  }
+
+  private int readIntSlow(long pos) {
+    return ((readByte(pos) & 0xFF)
+        | (readByte(pos + 1) & 0xFF) << 8
+        | (readByte(pos + 2) & 0xFF) << 16
+        | (readByte(pos + 3) << 24));
   }
 
   @Override
   public long readLong(long pos) {
-    long absPos = offset + pos;
-    int blockOffset = blockOffset(absPos);
-    if (blockOffset + Long.BYTES <= blockMask) {
-      return blocks[blockIndex(absPos)].getLong(blockOffset);
-    } else {
-      final byte b1 = readByte(pos);
-      final byte b2 = readByte(pos + 1);
-      final byte b3 = readByte(pos + 2);
-      final byte b4 = readByte(pos + 3);
-      final byte b5 = readByte(pos + 4);
-      final byte b6 = readByte(pos + 5);
-      final byte b7 = readByte(pos + 6);
-      final byte b8 = readByte(pos + 7);
-      return (b8 & 0xFFL) << 56
-          | (b7 & 0xFFL) << 48
-          | (b6 & 0xFFL) << 40
-          | (b5 & 0xFFL) << 32
-          | (b4 & 0xFFL) << 24
-          | (b3 & 0xFFL) << 16
-          | (b2 & 0xFFL) << 8
-          | (b1 & 0xFFL);
+    final long absPos = offset + pos;
+    final long bi = absPos >>> blockBits;
+    if (bi < blocks.length) {
+      final ByteBuffer block = blocks[(int) bi];
+      final int blockOffset = (int) absPos & blockMask;
+      if (blockOffset <= block.limit() - Long.BYTES) {
+        return block.getLong(blockOffset);
+      }
     }
+    return readLongSlow(pos);
+  }
+
+  private long readLongSlow(long pos) {
+    final byte b1 = readByte(pos);
+    final byte b2 = readByte(pos + 1);
+    final byte b3 = readByte(pos + 2);
+    final byte b4 = readByte(pos + 3);
+    final byte b5 = readByte(pos + 4);
+    final byte b6 = readByte(pos + 5);
+    final byte b7 = readByte(pos + 6);
+    final byte b8 = readByte(pos + 7);
+    return (b8 & 0xFFL) << 56
+        | (b7 & 0xFFL) << 48
+        | (b6 & 0xFFL) << 40
+        | (b5 & 0xFFL) << 32
+        | (b4 & 0xFFL) << 24
+        | (b3 & 0xFFL) << 16
+        | (b2 & 0xFFL) << 8
+        | (b1 & 0xFFL);
   }
 
   @Override
@@ -430,7 +460,7 @@ public final class ByteBuffersDataInput extends DataInput
   }
 
   private int blockIndex(long pos) {
-    return Math.toIntExact(pos >> blockBits);
+    return Math.clamp(pos >> blockBits, Integer.MIN_VALUE, Integer.MAX_VALUE);
   }
 
   private int blockOffset(long pos) {
@@ -438,7 +468,7 @@ public final class ByteBuffersDataInput extends DataInput
   }
 
   private int blockSize() {
-    return 1 << blockBits;
+    return blocks.length == 1 ? blocks[0].capacity() : (1 << blockBits);
   }
 
   private static boolean isPowerOfTwo(int v) {
@@ -489,7 +519,7 @@ public final class ByteBuffersDataInput extends DataInput
     ensureAssumptions(buffers);
 
     if (buffers.size() == 1) {
-      ByteBuffer cloned = buffers.get(0).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
+      ByteBuffer cloned = buffers.get(0).duplicate().order(ByteOrder.LITTLE_ENDIAN);
       cloned.position(Math.toIntExact(cloned.position() + offset));
       cloned.limit(Math.toIntExact(cloned.position() + length));
       return Arrays.asList(cloned);

@@ -56,7 +56,7 @@ import org.apache.lucene.util.SuppressForbidden;
  */
 final class PanamaVectorUtilSupport implements VectorUtilSupport {
 
-  // Delegate for float16 (short[]) operations until JDK 27 provides Float16Vector support
+  // Fallback for float16 (short[]) operations when integer vectors are unavailable
   private static final DefaultVectorUtilSupport FLOAT16_DELEGATE = new DefaultVectorUtilSupport();
 
   // preferred vector sizes, which can be altered for testing
@@ -68,6 +68,11 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
       VectorSpecies.of(int.class, VectorShape.forBitSize(DOUBLE_SPECIES.vectorBitSize() / 2));
   private static final VectorSpecies<Integer> INT_SPECIES =
       PanamaVectorConstants.PRERERRED_INT_SPECIES;
+  static final int VECTOR_BITSIZE = PanamaVectorConstants.PREFERRED_VECTOR_BITSIZE;
+  private static final VectorSpecies<Short> SHORT_HALF_SPECIES =
+      VECTOR_BITSIZE >= 128
+          ? VectorSpecies.of(short.class, VectorShape.forBitSize(VECTOR_BITSIZE >> 1))
+          : null;
   private static final VectorSpecies<Byte> BYTE_SPECIES;
   private static final VectorSpecies<Short> SHORT_SPECIES;
   private static final VectorSpecies<Byte> BYTE_SPECIES_128 = ByteVector.SPECIES_128;
@@ -77,10 +82,7 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
       ByteVector.SPECIES_MAX.withShape(
           VectorShape.forBitSize(PanamaVectorConstants.PREFERRED_VECTOR_BITSIZE));
 
-  static final int VECTOR_BITSIZE;
-
   static {
-    VECTOR_BITSIZE = PanamaVectorConstants.PREFERRED_VECTOR_BITSIZE;
     FLOAT_SPECIES = INT_SPECIES.withLanes(float.class);
     // compute BYTE/SHORT sizes relative to preferred integer vector size
     if (VECTOR_BITSIZE >= 256) {
@@ -307,21 +309,176 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
     return res1.add(res2).reduceLanes(ADD);
   }
 
-  // float16 (short[]) operations delegate to scalar implementation until JDK 27
+  private static FloatVector float16ToFloat(ShortVector sv) {
+    IntVector u = (IntVector) sv.convertShape(VectorOperators.ZERO_EXTEND_S2I, INT_SPECIES, 0);
+    IntVector em = u.and(0x7FFF);
+    IntVector sign = u.and(0x8000).lanewise(VectorOperators.LSHL, 16);
+    IntVector norm = em.add(0x1C000).lanewise(VectorOperators.LSHL, 13);
+    norm = norm.blend(norm.or(0x7F800000), em.compare(VectorOperators.GE, 0x7C00));
+    IntVector sub = em.or(0x3F000000).reinterpretAsFloats().sub(0.5f).reinterpretAsInts();
+    return norm.blend(sub, em.lt(0x0400)).or(sign).reinterpretAsFloats();
+  }
 
   @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float dotProduct(short[] a, short[] b) {
-    return FLOAT16_DELEGATE.dotProduct(a, b);
+    assert a.length == b.length : "Vector lengths must match";
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.dotProduct(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, a, i));
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      acc = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, acc) : fa.mul(fb).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      res = fma(Float.float16ToFloat(a[i]), Float.float16ToFloat(b[i]), res);
+    }
+    return res;
   }
 
   @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
+  public float dotProduct(float[] a, short[] b) {
+    assert a.length == b.length : "Vector lengths must match";
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.dotProduct(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = FloatVector.fromArray(FLOAT_SPECIES, a, i);
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      acc = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, acc) : fa.mul(fb).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      res = fma(a[i], Float.float16ToFloat(b[i]), res);
+    }
+    return res;
+  }
+
+  @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float cosine(short[] a, short[] b) {
-    return FLOAT16_DELEGATE.cosine(a, b);
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.cosine(a, b);
+    }
+
+    FloatVector sum = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm1 = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm2 = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, a, i));
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      sum = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, sum) : fa.mul(fb).add(sum);
+      norm1 = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fa, norm1) : fa.mul(fa).add(norm1);
+      norm2 = Constants.HAS_FAST_VECTOR_FMA ? fb.fma(fb, norm2) : fb.mul(fb).add(norm2);
+    }
+    float sumResult = sum.reduceLanes(ADD);
+    float norm1Result = norm1.reduceLanes(ADD);
+    float norm2Result = norm2.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float va = Float.float16ToFloat(a[i]);
+      float vb = Float.float16ToFloat(b[i]);
+      sumResult = fma(va, vb, sumResult);
+      norm1Result = fma(va, va, norm1Result);
+      norm2Result = fma(vb, vb, norm2Result);
+    }
+    return (float) (sumResult / Math.sqrt((double) norm1Result * (double) norm2Result));
   }
 
   @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
+  public float cosine(float[] a, short[] b) {
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.cosine(a, b);
+    }
+
+    FloatVector sum = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm1 = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm2 = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = FloatVector.fromArray(FLOAT_SPECIES, a, i);
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      sum = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, sum) : fa.mul(fb).add(sum);
+      norm1 = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fa, norm1) : fa.mul(fa).add(norm1);
+      norm2 = Constants.HAS_FAST_VECTOR_FMA ? fb.fma(fb, norm2) : fb.mul(fb).add(norm2);
+    }
+    float sumResult = sum.reduceLanes(ADD);
+    float norm1Result = norm1.reduceLanes(ADD);
+    float norm2Result = norm2.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float va = a[i];
+      float vb = Float.float16ToFloat(b[i]);
+      sumResult = fma(va, vb, sumResult);
+      norm1Result = fma(va, va, norm1Result);
+      norm2Result = fma(vb, vb, norm2Result);
+    }
+    return (float) (sumResult / Math.sqrt((double) norm1Result * (double) norm2Result));
+  }
+
+  @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float squareDistance(short[] a, short[] b) {
-    return FLOAT16_DELEGATE.squareDistance(a, b);
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.squareDistance(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, a, i));
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      FloatVector diff = fa.sub(fb);
+      acc = Constants.HAS_FAST_VECTOR_FMA ? diff.fma(diff, acc) : diff.mul(diff).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float diff = Float.float16ToFloat(a[i]) - Float.float16ToFloat(b[i]);
+      res = fma(diff, diff, res);
+    }
+    return res;
+  }
+
+  @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
+  public float squareDistance(float[] a, short[] b) {
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.squareDistance(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = FloatVector.fromArray(FLOAT_SPECIES, a, i);
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      FloatVector diff = fa.sub(fb);
+      acc = Constants.HAS_FAST_VECTOR_FMA ? diff.fma(diff, acc) : diff.mul(diff).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float diff = a[i] - Float.float16ToFloat(b[i]);
+      res = fma(diff, diff, res);
+    }
+    return res;
   }
 
   // Binary functions, these all follow a general pattern like this:
@@ -428,8 +585,7 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
         i += BYTE_SPECIES.loopBound(a.length());
         res += dotProductBody256(a, b, i);
       } else {
-        // tricky: we don't have SPECIES_32, so we workaround with "overlapping read"
-        i += ByteVector.SPECIES_64.loopBound(a.length() - ByteVector.SPECIES_64.length());
+        i += BYTE_SPECIES_128.loopBound(a.length());
         res += dotProductBody128(a, b, i);
       }
     }
@@ -456,8 +612,7 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
         i += BYTE_SPECIES.loopBound(a.length());
         res += uint8DotProductBody256(a, b, i);
       } else {
-        // tricky: we don't have SPECIES_32, so we workaround with "overlapping read"
-        i += ByteVector.SPECIES_64.loopBound(a.length() - ByteVector.SPECIES_64.length());
+        i += BYTE_SPECIES_128.loopBound(a.length());
         res += uint8DotProductBody128(a, b, i);
       }
     }
@@ -543,44 +698,44 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
 
   /** vectorized dot product body (128 bit vectors) */
   private static int dotProductBody128(ByteVectorLoader a, ByteVectorLoader b, int limit) {
-    IntVector acc = IntVector.zero(IntVector.SPECIES_128);
-    // 4 bytes at a time (re-loading half the vector each time!)
-    for (int i = 0; i < limit; i += ByteVector.SPECIES_64.length() >> 1) {
-      // load 8 bytes
-      ByteVector va8 = a.load(ByteVector.SPECIES_64, i);
-      ByteVector vb8 = b.load(ByteVector.SPECIES_64, i);
-
-      // process first "half" only: 16-bit multiply
-      Vector<Short> va16 = va8.convert(B2S, 0);
-      Vector<Short> vb16 = vb8.convert(B2S, 0);
-      Vector<Short> prod16 = va16.mul(vb16);
-
-      // 32-bit add
-      acc = acc.add(prod16.convertShape(S2I, IntVector.SPECIES_128, 0));
+    IntVector acc0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector acc1 = IntVector.zero(IntVector.SPECIES_128);
+    for (int i = 0; i < limit; i += BYTE_SPECIES_128.length()) {
+      ShortVector sa = a.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector sb = b.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector aLo = sa.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector aHi = sa.lanewise(VectorOperators.ASHR, 8);
+      ShortVector bLo = sb.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector bHi = sb.lanewise(VectorOperators.ASHR, 8);
+      IntVector pLo = aLo.mul(bLo).reinterpretAsInts();
+      IntVector pHi = aHi.mul(bHi).reinterpretAsInts();
+      acc0 =
+          acc0.add(pLo.lanewise(VectorOperators.ASHR, 16))
+              .add(pLo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+      acc1 =
+          acc1.add(pHi.lanewise(VectorOperators.ASHR, 16))
+              .add(pHi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
     }
-    // reduce
-    return acc.reduceLanes(ADD);
+    return acc0.add(acc1).reduceLanes(ADD);
   }
 
   /** vectorized unsigned dot product body (128 bit vectors) */
   private static int uint8DotProductBody128(ByteVectorLoader a, ByteVectorLoader b, int limit) {
-    IntVector acc = IntVector.zero(IntVector.SPECIES_128);
-    // 4 bytes at a time (re-loading half the vector each time!)
-    for (int i = 0; i < limit; i += ByteVector.SPECIES_64.length() >> 1) {
-      // load 8 bytes
-      ByteVector va8 = a.load(ByteVector.SPECIES_64, i);
-      ByteVector vb8 = b.load(ByteVector.SPECIES_64, i);
-
-      // process first "half" only: 16-bit multiply
-      Vector<Short> va16 = va8.convert(ZERO_EXTEND_B2S, 0);
-      Vector<Short> vb16 = vb8.convert(ZERO_EXTEND_B2S, 0);
-      Vector<Short> prod16 = va16.mul(vb16);
-
-      // 32-bit add: the 16-bit product is unsigned
-      acc = acc.add(prod16.convertShape(ZERO_EXTEND_S2I, IntVector.SPECIES_128, 0));
+    IntVector acc0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector acc1 = IntVector.zero(IntVector.SPECIES_128);
+    for (int i = 0; i < limit; i += BYTE_SPECIES_128.length()) {
+      ShortVector sa = a.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector sb = b.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector aLo = sa.and((short) 0xFF);
+      ShortVector aHi = sa.lanewise(VectorOperators.LSHR, 8);
+      ShortVector bLo = sb.and((short) 0xFF);
+      ShortVector bHi = sb.lanewise(VectorOperators.LSHR, 8);
+      IntVector pLo = aLo.mul(bLo).reinterpretAsInts();
+      IntVector pHi = aHi.mul(bHi).reinterpretAsInts();
+      acc0 = acc0.add(pLo.and(0xFFFF)).add(pLo.lanewise(VectorOperators.LSHR, 16));
+      acc1 = acc1.add(pHi.and(0xFFFF)).add(pHi.lanewise(VectorOperators.LSHR, 16));
     }
-    // reduce
-    return acc.reduceLanes(ADD);
+    return acc0.add(acc1).reduceLanes(ADD);
   }
 
   private static class Int4Constants {
@@ -814,6 +969,9 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
 
   @Override
   public float cosine(byte[] a, byte[] b) {
+    if (VECTOR_BITSIZE < 256 && a.length >= 16) {
+      return cosineBody128(a, b);
+    }
     return cosineBody(new ArrayLoader(a), new ArrayLoader(b));
   }
 
@@ -841,9 +999,7 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
         i += BYTE_SPECIES.loopBound(a.length());
         ret = cosineBody256(a, b, i);
       } else {
-        // tricky: we don't have SPECIES_32, so we workaround with "overlapping read"
-        i += ByteVector.SPECIES_64.loopBound(a.length() - ByteVector.SPECIES_64.length());
-        ret = cosineBody128(a, b, i);
+        return cosineBody128(a, b);
       }
       sum += ret[0];
       norm1 += ret[1];
@@ -917,30 +1073,133 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
   }
 
   /** vectorized cosine body (128 bit vectors) */
-  private static int[] cosineBody128(ByteVectorLoader a, ByteVectorLoader b, int limit) {
-    IntVector accSum = IntVector.zero(IntVector.SPECIES_128);
-    IntVector accNorm1 = IntVector.zero(IntVector.SPECIES_128);
-    IntVector accNorm2 = IntVector.zero(IntVector.SPECIES_128);
-    for (int i = 0; i < limit; i += ByteVector.SPECIES_64.length() >> 1) {
-      ByteVector va8 = a.load(ByteVector.SPECIES_64, i);
-      ByteVector vb8 = b.load(ByteVector.SPECIES_64, i);
+  private static float cosineBody128(ByteVectorLoader a, ByteVectorLoader b) {
+    IntVector accSum0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accSum1 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm1_0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm1_1 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm2_0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm2_1 = IntVector.zero(IntVector.SPECIES_128);
+    int i = 0;
+    final int limit = BYTE_SPECIES_128.loopBound(a.length());
+    for (; i < limit; i += BYTE_SPECIES_128.length()) {
+      ShortVector sa = a.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector sb = b.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector aLo = sa.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector aHi = sa.lanewise(VectorOperators.ASHR, 8);
+      ShortVector bLo = sb.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector bHi = sb.lanewise(VectorOperators.ASHR, 8);
 
-      // process first half only: 16-bit multiply
-      Vector<Short> va16 = va8.convert(B2S, 0);
-      Vector<Short> vb16 = vb8.convert(B2S, 0);
-      Vector<Short> norm1_16 = va16.mul(va16);
-      Vector<Short> norm2_16 = vb16.mul(vb16);
-      Vector<Short> prod16 = va16.mul(vb16);
+      IntVector pLo = aLo.mul(bLo).reinterpretAsInts();
+      IntVector pHi = aHi.mul(bHi).reinterpretAsInts();
+      IntVector sum =
+          pLo.lanewise(VectorOperators.ASHR, 16)
+              .add(pLo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+              .add(pHi.lanewise(VectorOperators.ASHR, 16))
+              .add(pHi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
 
-      // sum into accumulators: 32-bit add
-      accNorm1 = accNorm1.add(norm1_16.convertShape(S2I, IntVector.SPECIES_128, 0));
-      accNorm2 = accNorm2.add(norm2_16.convertShape(S2I, IntVector.SPECIES_128, 0));
-      accSum = accSum.add(prod16.convertShape(S2I, IntVector.SPECIES_128, 0));
+      IntVector n1Lo = aLo.mul(aLo).reinterpretAsInts();
+      IntVector n1Hi = aHi.mul(aHi).reinterpretAsInts();
+      IntVector norm1 =
+          n1Lo.and(0xFFFF)
+              .add(n1Lo.lanewise(VectorOperators.LSHR, 16))
+              .add(n1Hi.and(0xFFFF))
+              .add(n1Hi.lanewise(VectorOperators.LSHR, 16));
+
+      IntVector n2Lo = bLo.mul(bLo).reinterpretAsInts();
+      IntVector n2Hi = bHi.mul(bHi).reinterpretAsInts();
+      IntVector norm2 =
+          n2Lo.and(0xFFFF)
+              .add(n2Lo.lanewise(VectorOperators.LSHR, 16))
+              .add(n2Hi.and(0xFFFF))
+              .add(n2Hi.lanewise(VectorOperators.LSHR, 16));
+
+      if ((i & BYTE_SPECIES_128.length()) == 0) {
+        accSum0 = accSum0.add(sum);
+        accNorm1_0 = accNorm1_0.add(norm1);
+        accNorm2_0 = accNorm2_0.add(norm2);
+      } else {
+        accSum1 = accSum1.add(sum);
+        accNorm1_1 = accNorm1_1.add(norm1);
+        accNorm2_1 = accNorm2_1.add(norm2);
+      }
     }
-    // reduce
-    return new int[] {
-      accSum.reduceLanes(ADD), accNorm1.reduceLanes(ADD), accNorm2.reduceLanes(ADD)
-    };
+    int sum = accSum0.add(accSum1).reduceLanes(ADD);
+    int norm1 = accNorm1_0.add(accNorm1_1).reduceLanes(ADD);
+    int norm2 = accNorm2_0.add(accNorm2_1).reduceLanes(ADD);
+    for (; i < a.length(); i++) {
+      byte elem1 = a.tail(i);
+      byte elem2 = b.tail(i);
+      sum += elem1 * elem2;
+      norm1 += elem1 * elem1;
+      norm2 += elem2 * elem2;
+    }
+    return (float) (sum / Math.sqrt((double) norm1 * (double) norm2));
+  }
+
+  /** vectorized cosine body (128 bit vectors) for byte arrays */
+  private static float cosineBody128(byte[] a, byte[] b) {
+    IntVector accSum0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accSum1 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm1_0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm1_1 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm2_0 = IntVector.zero(IntVector.SPECIES_128);
+    IntVector accNorm2_1 = IntVector.zero(IntVector.SPECIES_128);
+    int i = 0;
+    final int limit = BYTE_SPECIES_128.loopBound(a.length);
+    for (; i < limit; i += BYTE_SPECIES_128.length()) {
+      ShortVector sa = ByteVector.fromArray(BYTE_SPECIES_128, a, i).reinterpretAsShorts();
+      ShortVector sb = ByteVector.fromArray(BYTE_SPECIES_128, b, i).reinterpretAsShorts();
+      ShortVector aLo = sa.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector aHi = sa.lanewise(VectorOperators.ASHR, 8);
+      ShortVector bLo = sb.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector bHi = sb.lanewise(VectorOperators.ASHR, 8);
+
+      IntVector pLo = aLo.mul(bLo).reinterpretAsInts();
+      IntVector pHi = aHi.mul(bHi).reinterpretAsInts();
+      IntVector sum =
+          pLo.lanewise(VectorOperators.ASHR, 16)
+              .add(pLo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+              .add(pHi.lanewise(VectorOperators.ASHR, 16))
+              .add(pHi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+
+      IntVector n1Lo = aLo.mul(aLo).reinterpretAsInts();
+      IntVector n1Hi = aHi.mul(aHi).reinterpretAsInts();
+      IntVector norm1 =
+          n1Lo.and(0xFFFF)
+              .add(n1Lo.lanewise(VectorOperators.LSHR, 16))
+              .add(n1Hi.and(0xFFFF))
+              .add(n1Hi.lanewise(VectorOperators.LSHR, 16));
+
+      IntVector n2Lo = bLo.mul(bLo).reinterpretAsInts();
+      IntVector n2Hi = bHi.mul(bHi).reinterpretAsInts();
+      IntVector norm2 =
+          n2Lo.and(0xFFFF)
+              .add(n2Lo.lanewise(VectorOperators.LSHR, 16))
+              .add(n2Hi.and(0xFFFF))
+              .add(n2Hi.lanewise(VectorOperators.LSHR, 16));
+
+      if ((i & BYTE_SPECIES_128.length()) == 0) {
+        accSum0 = accSum0.add(sum);
+        accNorm1_0 = accNorm1_0.add(norm1);
+        accNorm2_0 = accNorm2_0.add(norm2);
+      } else {
+        accSum1 = accSum1.add(sum);
+        accNorm1_1 = accNorm1_1.add(norm1);
+        accNorm2_1 = accNorm2_1.add(norm2);
+      }
+    }
+    int sum = accSum0.add(accSum1).reduceLanes(ADD);
+    int norm1 = accNorm1_0.add(accNorm1_1).reduceLanes(ADD);
+    int norm2 = accNorm2_0.add(accNorm2_1).reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      byte elem1 = a[i];
+      byte elem2 = b[i];
+      sum += elem1 * elem2;
+      norm1 += elem1 * elem1;
+      norm2 += elem2 * elem2;
+    }
+    return (float) (sum / Math.sqrt((double) norm1 * (double) norm2));
   }
 
   @Override
@@ -980,7 +1239,7 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
         i += BYTE_SPECIES.loopBound(a.length());
         res += squareDistanceBody256(a, b, i);
       } else {
-        i += ByteVector.SPECIES_64.loopBound(a.length());
+        i += BYTE_SPECIES_128.loopBound(a.length());
         res += squareDistanceBody128(a, b, i);
       }
     }
@@ -1004,7 +1263,7 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
         i += BYTE_SPECIES.loopBound(a.length());
         res += uint8SquareDistanceBody256(a, b, i);
       } else {
-        i += ByteVector.SPECIES_64.loopBound(a.length());
+        i += BYTE_SPECIES_128.loopBound(a.length());
         res += uint8SquareDistanceBody128(a, b, i);
       }
     }
@@ -1055,52 +1314,44 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
 
   /** vectorized square distance body (128 bit vectors) */
   private static int squareDistanceBody128(ByteVectorLoader a, ByteVectorLoader b, int limit) {
-    // 128-bit implementation, which must "split up" vectors due to widening conversions
-    // it doesn't help to do the overlapping read trick, due to 32-bit multiply in the formula
+    IntVector acc0 = IntVector.zero(IntVector.SPECIES_128);
     IntVector acc1 = IntVector.zero(IntVector.SPECIES_128);
-    IntVector acc2 = IntVector.zero(IntVector.SPECIES_128);
-    for (int i = 0; i < limit; i += ByteVector.SPECIES_64.length()) {
-      ByteVector va8 = a.load(ByteVector.SPECIES_64, i);
-      ByteVector vb8 = b.load(ByteVector.SPECIES_64, i);
-
-      // 16-bit sub
-      Vector<Short> va16 = va8.convertShape(B2S, ShortVector.SPECIES_128, 0);
-      Vector<Short> vb16 = vb8.convertShape(B2S, ShortVector.SPECIES_128, 0);
-      Vector<Short> diff16 = va16.sub(vb16);
-
-      // 32-bit multiply and add into accumulators
-      Vector<Integer> diff32_1 = diff16.convertShape(S2I, IntVector.SPECIES_128, 0);
-      Vector<Integer> diff32_2 = diff16.convertShape(S2I, IntVector.SPECIES_128, 1);
-      acc1 = acc1.add(diff32_1.mul(diff32_1));
-      acc2 = acc2.add(diff32_2.mul(diff32_2));
+    for (int i = 0; i < limit; i += BYTE_SPECIES_128.length()) {
+      ShortVector sa = a.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector sb = b.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector aLo = sa.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector aHi = sa.lanewise(VectorOperators.ASHR, 8);
+      ShortVector bLo = sb.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+      ShortVector bHi = sb.lanewise(VectorOperators.ASHR, 8);
+      ShortVector diffLo = aLo.sub(bLo);
+      ShortVector diffHi = aHi.sub(bHi);
+      IntVector pLo = diffLo.mul(diffLo).reinterpretAsInts();
+      IntVector pHi = diffHi.mul(diffHi).reinterpretAsInts();
+      acc0 = acc0.add(pLo.and(0xFFFF)).add(pLo.lanewise(VectorOperators.LSHR, 16));
+      acc1 = acc1.add(pHi.and(0xFFFF)).add(pHi.lanewise(VectorOperators.LSHR, 16));
     }
-    // reduce
-    return acc1.add(acc2).reduceLanes(ADD);
+    return acc0.add(acc1).reduceLanes(ADD);
   }
 
   /** vectorized unsigned square distance body (128 bit vectors) */
   private static int uint8SquareDistanceBody128(ByteVectorLoader a, ByteVectorLoader b, int limit) {
-    // 128-bit implementation, which must "split up" vectors due to widening conversions
-    // it doesn't help to do the overlapping read trick, due to 32-bit multiply in the formula
+    IntVector acc0 = IntVector.zero(IntVector.SPECIES_128);
     IntVector acc1 = IntVector.zero(IntVector.SPECIES_128);
-    IntVector acc2 = IntVector.zero(IntVector.SPECIES_128);
-    for (int i = 0; i < limit; i += ByteVector.SPECIES_64.length()) {
-      ByteVector va8 = a.load(ByteVector.SPECIES_64, i);
-      ByteVector vb8 = b.load(ByteVector.SPECIES_64, i);
-
-      // 16-bit sub
-      Vector<Short> va16 = va8.convertShape(ZERO_EXTEND_B2S, ShortVector.SPECIES_128, 0);
-      Vector<Short> vb16 = vb8.convertShape(ZERO_EXTEND_B2S, ShortVector.SPECIES_128, 0);
-      Vector<Short> diff16 = va16.sub(vb16);
-
-      // 32-bit multiply and add into accumulators: the 16-bit difference is signed
-      Vector<Integer> diff32_1 = diff16.convertShape(S2I, IntVector.SPECIES_128, 0);
-      Vector<Integer> diff32_2 = diff16.convertShape(S2I, IntVector.SPECIES_128, 1);
-      acc1 = acc1.add(diff32_1.mul(diff32_1));
-      acc2 = acc2.add(diff32_2.mul(diff32_2));
+    for (int i = 0; i < limit; i += BYTE_SPECIES_128.length()) {
+      ShortVector sa = a.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector sb = b.load(BYTE_SPECIES_128, i).reinterpretAsShorts();
+      ShortVector aLo = sa.and((short) 0xFF);
+      ShortVector aHi = sa.lanewise(VectorOperators.LSHR, 8);
+      ShortVector bLo = sb.and((short) 0xFF);
+      ShortVector bHi = sb.lanewise(VectorOperators.LSHR, 8);
+      ShortVector diffLo = aLo.sub(bLo);
+      ShortVector diffHi = aHi.sub(bHi);
+      IntVector pLo = diffLo.mul(diffLo).reinterpretAsInts();
+      IntVector pHi = diffHi.mul(diffHi).reinterpretAsInts();
+      acc0 = acc0.add(pLo.and(0xFFFF)).add(pLo.lanewise(VectorOperators.LSHR, 16));
+      acc1 = acc1.add(pHi.and(0xFFFF)).add(pHi.lanewise(VectorOperators.LSHR, 16));
     }
-    // reduce
-    return acc1.add(acc2).reduceLanes(ADD);
+    return acc0.add(acc1).reduceLanes(ADD);
   }
 
   @Override

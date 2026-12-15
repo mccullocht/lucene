@@ -459,6 +459,143 @@ public class TestNumericUtils extends LuceneTestCase {
     assertEquals("a < b", expected.getMessage());
   }
 
+  public void testAddSubtractLongChunkCornerCases() {
+    long[] extremeLongs =
+        new long[] {0L, 1L, 0x7fff_ffff_ffff_ffffL, 0x8000_0000_0000_0000L, -2L, -1L};
+    int[] byteCounts = {16, 24, 12, 13, 15, 17, 20, 23};
+
+    for (int bytesPerDim : byteCounts) {
+      int highChunkOffset = 0;
+      int lowChunkOffset = (bytesPerDim & ~7) - 8;
+      for (int chunkOffset : new int[] {highChunkOffset, lowChunkOffset}) {
+        for (long aLong : extremeLongs) {
+          for (long bLong : extremeLongs) {
+            byte[] a = new byte[bytesPerDim];
+            byte[] b = new byte[bytesPerDim];
+            putLong(a, chunkOffset, aLong);
+            putLong(b, chunkOffset, bLong);
+            assertAddMatchesBigInteger(bytesPerDim, 0, a, b);
+            assertSubtractMatchesBigInteger(bytesPerDim, 0, a, b);
+
+            int suffixStart = chunkOffset + Long.BYTES;
+            if (suffixStart < bytesPerDim) {
+              byte[] carryA = a.clone();
+              byte[] carryB = b.clone();
+              Arrays.fill(carryA, suffixStart, bytesPerDim, (byte) 0xff);
+              Arrays.fill(carryB, suffixStart, bytesPerDim, (byte) 0);
+              carryB[bytesPerDim - 1] = 1;
+              assertAddMatchesBigInteger(bytesPerDim, 0, carryA, carryB);
+
+              byte[] borrowA = a.clone();
+              byte[] borrowB = b.clone();
+              Arrays.fill(borrowA, suffixStart, bytesPerDim, (byte) 0);
+              Arrays.fill(borrowB, suffixStart, bytesPerDim, (byte) 0);
+              borrowB[bytesPerDim - 1] = 1;
+              assertSubtractMatchesBigInteger(bytesPerDim, 0, borrowA, borrowB);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  public void testAddSubtractDimensionsAndAliasing() {
+    int bytesPerDim = 23;
+    for (int dim : new int[] {1, 2}) {
+      byte[] a = new byte[(dim + 1) * bytesPerDim];
+      byte[] b = new byte[(dim + 1) * bytesPerDim];
+      int start = dim * bytesPerDim;
+      putLong(a, start, 0x7fff_ffff_ffff_ffffL);
+      putLong(a, start + 8, -1L);
+      putLong(b, start, 1L);
+      putLong(b, start + 8, 1L);
+      Arrays.fill(a, start + 16, start + bytesPerDim, (byte) 0xff);
+      b[start + bytesPerDim - 1] = 1;
+      assertAddMatchesBigInteger(bytesPerDim, dim, a, b);
+
+      Arrays.fill(a, start, start + bytesPerDim, (byte) 0);
+      Arrays.fill(b, start, start + bytesPerDim, (byte) 0);
+      a[start] = 1;
+      b[start + bytesPerDim - 1] = 1;
+      assertSubtractMatchesBigInteger(bytesPerDim, dim, a, b);
+    }
+
+    byte[] addA = new byte[16];
+    byte[] addB = new byte[16];
+    putLong(addA, 0, 0x1234_5678_9abc_def0L);
+    putLong(addA, 8, -1L);
+    putLong(addB, 0, 1L);
+    putLong(addB, 8, 1L);
+    assertAddAliasing(addA, addB, true);
+    assertAddAliasing(addA, addB, false);
+
+    byte[] subtractA = new byte[16];
+    byte[] subtractB = new byte[16];
+    putLong(subtractA, 0, 0x2000_0000_0000_0000L);
+    putLong(subtractA, 8, 0L);
+    putLong(subtractB, 0, 0x1000_0000_0000_0000L);
+    putLong(subtractB, 8, 1L);
+    assertSubtractAliasing(subtractA, subtractB, true);
+    assertSubtractAliasing(subtractA, subtractB, false);
+  }
+
+  private void assertAddMatchesBigInteger(int bytesPerDim, int dim, byte[] a, byte[] b) {
+    int start = dim * bytesPerDim;
+    BigInteger aValue = unsignedBigInteger(a, start, bytesPerDim);
+    BigInteger bValue = unsignedBigInteger(b, start, bytesPerDim);
+    BigInteger sum = aValue.add(bValue);
+    if (sum.bitLength() > bytesPerDim * Byte.SIZE) {
+      expectThrows(
+          IllegalArgumentException.class,
+          () -> NumericUtils.add(bytesPerDim, dim, a, b, new byte[bytesPerDim]));
+    } else {
+      byte[] result = new byte[bytesPerDim];
+      NumericUtils.add(bytesPerDim, dim, a, b, result);
+      assertEquals(sum, new BigInteger(1, result));
+    }
+  }
+
+  private void assertSubtractMatchesBigInteger(int bytesPerDim, int dim, byte[] a, byte[] b) {
+    int start = dim * bytesPerDim;
+    BigInteger aValue = unsignedBigInteger(a, start, bytesPerDim);
+    BigInteger bValue = unsignedBigInteger(b, start, bytesPerDim);
+    if (aValue.compareTo(bValue) < 0) {
+      expectThrows(
+          IllegalArgumentException.class,
+          () -> NumericUtils.subtract(bytesPerDim, dim, a, b, new byte[bytesPerDim]));
+    } else {
+      BigInteger difference = aValue.subtract(bValue);
+      byte[] result = new byte[bytesPerDim];
+      NumericUtils.subtract(bytesPerDim, dim, a, b, result);
+      assertEquals(difference, new BigInteger(1, result));
+    }
+  }
+
+  private void assertAddAliasing(byte[] a, byte[] b, boolean aliasA) {
+    BigInteger expected = new BigInteger(1, a).add(new BigInteger(1, b));
+    byte[] result = aliasA ? a.clone() : b.clone();
+    NumericUtils.add(a.length, 0, aliasA ? result : a, aliasA ? b : result, result);
+    assertEquals(expected, new BigInteger(1, result));
+  }
+
+  private void assertSubtractAliasing(byte[] a, byte[] b, boolean aliasA) {
+    BigInteger expected = new BigInteger(1, a).subtract(new BigInteger(1, b));
+    byte[] result = aliasA ? a.clone() : b.clone();
+    NumericUtils.subtract(a.length, 0, aliasA ? result : a, aliasA ? b : result, result);
+    assertEquals(expected, new BigInteger(1, result));
+  }
+
+  private static BigInteger unsignedBigInteger(byte[] bytes, int offset, int length) {
+    return new BigInteger(1, Arrays.copyOfRange(bytes, offset, offset + length));
+  }
+
+  private static void putLong(byte[] bytes, int offset, long value) {
+    for (int i = Long.BYTES - 1; i >= 0; i--) {
+      bytes[offset + i] = (byte) value;
+      value >>>= Byte.SIZE;
+    }
+  }
+
   /** test round-trip encoding of random integers */
   public void testIntsRoundTrip() {
     byte[] encoded = new byte[Integer.BYTES];

@@ -95,32 +95,30 @@ public final class NumericUtils {
     int start = dim * bytesPerDim;
     int end = start + bytesPerDim;
 
-    int borrow = 0;
-    int i;
+    long borrow = 0;
 
-    int limit = start + (bytesPerDim & ~3);
-    for (i = end - 1; i >= limit; i--) {
-      int diff = Byte.toUnsignedInt(a[i]) - Byte.toUnsignedInt(b[i]) - borrow;
-      if (diff < 0) {
-        borrow = 1;
-      } else {
-        borrow = 0;
-      }
+    int limit4 = start + (bytesPerDim & ~3);
+    for (int i = end - 1; i >= limit4; i--) {
+      int diff = Byte.toUnsignedInt(a[i]) - Byte.toUnsignedInt(b[i]) - (int) borrow;
+      borrow = diff >>> 31;
       result[i - start] = (byte) diff;
     }
 
-    for (i -= 3; i >= start; i -= 4) {
-      int aInt = (int) BitUtil.VH_BE_INT.get(a, i);
-      int bInt = (int) BitUtil.VH_BE_INT.get(b, i);
-
+    int limit8 = start + (bytesPerDim & ~7);
+    if (limit4 > limit8) {
+      int aInt = (int) BitUtil.VH_BE_INT.get(a, limit8);
+      int bInt = (int) BitUtil.VH_BE_INT.get(b, limit8);
       long diff = Integer.toUnsignedLong(aInt) - Integer.toUnsignedLong(bInt) - borrow;
-      if (diff < 0) {
-        borrow = 1;
-      } else {
-        borrow = 0;
-      }
+      borrow = diff >>> 63;
+      BitUtil.VH_BE_INT.set(result, limit8 - start, (int) diff);
+    }
 
-      BitUtil.VH_BE_INT.set(result, i - start, (int) diff);
+    for (int i = limit8 - 8; i >= start; i -= 8) {
+      long aLong = (long) BitUtil.VH_BE_LONG.get(a, i);
+      long bLong = (long) BitUtil.VH_BE_LONG.get(b, i);
+      long diff = aLong - bLong - borrow;
+      borrow = ((~aLong & bLong) | ((~aLong | bLong) & diff)) >>> 63;
+      BitUtil.VH_BE_LONG.set(result, i - start, diff);
     }
 
     if (borrow != 0) {
@@ -136,32 +134,30 @@ public final class NumericUtils {
     int start = dim * bytesPerDim;
     int end = start + bytesPerDim;
 
-    int carry = 0;
-    int i;
+    long carry = 0;
 
-    int limit = start + (bytesPerDim & ~3);
-    for (i = end - 1; i >= limit; i--) {
-      int digitSum = Byte.toUnsignedInt(a[i]) + Byte.toUnsignedInt(b[i]) + carry;
-      if (digitSum >= 256) {
-        carry = 1;
-      } else {
-        carry = 0;
-      }
+    int limit4 = start + (bytesPerDim & ~3);
+    for (int i = end - 1; i >= limit4; i--) {
+      int digitSum = Byte.toUnsignedInt(a[i]) + Byte.toUnsignedInt(b[i]) + (int) carry;
+      carry = digitSum >>> 8;
       result[i - start] = (byte) digitSum;
     }
 
-    for (i -= 3; i >= start; i -= 4) {
-      int aInt = (int) BitUtil.VH_BE_INT.get(a, i);
-      int bInt = (int) BitUtil.VH_BE_INT.get(b, i);
-
+    int limit8 = start + (bytesPerDim & ~7);
+    if (limit4 > limit8) {
+      int aInt = (int) BitUtil.VH_BE_INT.get(a, limit8);
+      int bInt = (int) BitUtil.VH_BE_INT.get(b, limit8);
       long digitSum = Integer.toUnsignedLong(aInt) + Integer.toUnsignedLong(bInt) + carry;
-      if (digitSum >= 0x100000000L) {
-        carry = 1;
-      } else {
-        carry = 0;
-      }
+      carry = digitSum >>> 32;
+      BitUtil.VH_BE_INT.set(result, limit8 - start, (int) digitSum);
+    }
 
-      BitUtil.VH_BE_INT.set(result, i - start, (int) digitSum);
+    for (int i = limit8 - 8; i >= start; i -= 8) {
+      long aLong = (long) BitUtil.VH_BE_LONG.get(a, i);
+      long bLong = (long) BitUtil.VH_BE_LONG.get(b, i);
+      long digitSum = aLong + bLong + carry;
+      carry = ((aLong & bLong) | ((aLong | bLong) & ~digitSum)) >>> 63;
+      BitUtil.VH_BE_LONG.set(result, i - start, digitSum);
     }
 
     if (carry != 0) {

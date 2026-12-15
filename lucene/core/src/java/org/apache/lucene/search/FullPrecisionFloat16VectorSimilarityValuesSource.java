@@ -24,6 +24,8 @@ import org.apache.lucene.index.Float16VectorValues;
 import org.apache.lucene.index.KnnVectorValues;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.VectorSimilarityFunction;
+import org.apache.lucene.internal.vectorization.VectorUtilSupport;
+import org.apache.lucene.internal.vectorization.VectorizationProvider;
 
 /**
  * A {@link DoubleValuesSource} that computes vector similarity between a query vector and the raw
@@ -33,7 +35,11 @@ import org.apache.lucene.index.VectorSimilarityFunction;
 public class FullPrecisionFloat16VectorSimilarityValuesSource
     extends AbstractFullPrecisionVectorSimilarityValuesSource {
 
+  private static final VectorUtilSupport VECTOR_UTIL =
+      VectorizationProvider.getInstance().getVectorUtilSupport();
+
   private final short[] queryVector;
+  private final float[] floatQueryVector;
 
   /**
    * Creates a {@link DoubleValuesSource} that returns the vector similarity score between the
@@ -47,6 +53,12 @@ public class FullPrecisionFloat16VectorSimilarityValuesSource
       short[] vector, String fieldName, VectorSimilarityFunction vectorSimilarityFunction) {
     super(fieldName, vectorSimilarityFunction);
     this.queryVector = vector;
+    if (vectorSimilarityFunction != null && vector != null) {
+      this.floatQueryVector = new float[vector.length];
+      VECTOR_UTIL.float16ToFloat(vector, this.floatQueryVector);
+    } else {
+      this.floatQueryVector = null;
+    }
   }
 
   /**
@@ -83,8 +95,10 @@ public class FullPrecisionFloat16VectorSimilarityValuesSource
 
   @Override
   protected double compareToQuery(KnnVectorValues vectorValues, int ord) throws IOException {
-    return vectorSimilarityFunction.compare(
-        queryVector, ((Float16VectorValues) vectorValues).vectorValue(ord));
+    return VECTOR_UTIL.compare(
+        vectorSimilarityFunction,
+        floatQueryVector,
+        ((Float16VectorValues) vectorValues).vectorValue(ord));
   }
 
   @Override

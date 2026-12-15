@@ -136,17 +136,26 @@ public final class UnicodeUtil {
    */
   public static int UTF16toUTF8(
       final char[] source, final int offset, final int length, byte[] out) {
-
-    int upto = 0;
-    int i = offset;
     final int end = offset + length;
-
+    int i = offset;
+    int upto = 0;
     while (i < end) {
+      final int c = source[i];
+      if (c >= 0x80) {
+        return utf16ToUtf8Slow(source, i, end, out, upto);
+      }
+      out[upto++] = (byte) c;
+      i++;
+    }
+    return upto;
+  }
 
-      final int code = (int) source[i++];
-
-      if (code < 0x80) out[upto++] = (byte) code;
-      else if (code < 0x800) {
+  private static int utf16ToUtf8Slow(char[] source, int i, int end, byte[] out, int upto) {
+    while (i < end) {
+      final int code = source[i++];
+      if (code < 0x80) {
+        out[upto++] = (byte) code;
+      } else if (code < 0x800) {
         out[upto++] = (byte) (0xC0 | (code >> 6));
         out[upto++] = (byte) (0x80 | (code & 0x3F));
       } else if (code < 0xD800 || code > 0xDFFF) {
@@ -154,11 +163,8 @@ public final class UnicodeUtil {
         out[upto++] = (byte) (0x80 | ((code >> 6) & 0x3F));
         out[upto++] = (byte) (0x80 | (code & 0x3F));
       } else {
-        // surrogate pair
-        // confirm valid high surrogate
         if (code < 0xDC00 && i < end) {
-          int utf32 = (int) source[i];
-          // confirm valid low surrogate and write pair
+          int utf32 = source[i];
           if (utf32 >= 0xDC00 && utf32 <= 0xDFFF) {
             utf32 = (code << 10) + utf32 + SURROGATE_OFFSET;
             i++;
@@ -169,14 +175,11 @@ public final class UnicodeUtil {
             continue;
           }
         }
-        // replace unpaired surrogate or out-of-order low surrogate
-        // with substitution character
         out[upto++] = (byte) 0xEF;
         out[upto++] = (byte) 0xBF;
         out[upto++] = (byte) 0xBD;
       }
     }
-    // assert matches(source, offset, length, out, upto);
     return upto;
   }
 
@@ -198,14 +201,34 @@ public final class UnicodeUtil {
    */
   public static int UTF16toUTF8(
       final CharSequence s, final int offset, final int length, byte[] out, int outOffset) {
+    if (s instanceof String str) {
+      return utf16ToUtf8String(str, offset, length, out, outOffset);
+    }
+    return utf16ToUtf8CharSequence(s, offset, length, out, outOffset);
+  }
+
+  private static int utf16ToUtf8String(
+      String s, int offset, int length, byte[] out, int outOffset) {
     final int end = offset + length;
-
+    int i = offset;
     int upto = outOffset;
-    for (int i = offset; i < end; i++) {
-      final int code = (int) s.charAt(i);
+    while (i < end) {
+      final int c = s.charAt(i);
+      if (c >= 0x80) {
+        return utf16ToUtf8StringSlow(s, i, end, out, upto);
+      }
+      out[upto++] = (byte) c;
+      i++;
+    }
+    return upto;
+  }
 
-      if (code < 0x80) out[upto++] = (byte) code;
-      else if (code < 0x800) {
+  private static int utf16ToUtf8StringSlow(String s, int i, int end, byte[] out, int upto) {
+    while (i < end) {
+      final int code = s.charAt(i++);
+      if (code < 0x80) {
+        out[upto++] = (byte) code;
+      } else if (code < 0x800) {
         out[upto++] = (byte) (0xC0 | (code >> 6));
         out[upto++] = (byte) (0x80 | (code & 0x3F));
       } else if (code < 0xD800 || code > 0xDFFF) {
@@ -213,29 +236,72 @@ public final class UnicodeUtil {
         out[upto++] = (byte) (0x80 | ((code >> 6) & 0x3F));
         out[upto++] = (byte) (0x80 | (code & 0x3F));
       } else {
-        // surrogate pair
-        // confirm valid high surrogate
-        if (code < 0xDC00 && (i < end - 1)) {
-          int utf32 = (int) s.charAt(i + 1);
-          // confirm valid low surrogate and write pair
-          if (utf32 >= 0xDC00 && utf32 <= 0xDFFF) {
-            utf32 = (code << 10) + utf32 + SURROGATE_OFFSET;
-            i++;
-            out[upto++] = (byte) (0xF0 | (utf32 >> 18));
-            out[upto++] = (byte) (0x80 | ((utf32 >> 12) & 0x3F));
-            out[upto++] = (byte) (0x80 | ((utf32 >> 6) & 0x3F));
-            out[upto++] = (byte) (0x80 | (utf32 & 0x3F));
-            continue;
-          }
+        final int newUpto = writeSurrogate(code, s, i, end, out, upto);
+        if (newUpto == upto + 4) {
+          i++;
         }
-        // replace unpaired surrogate or out-of-order low surrogate
-        // with substitution character
-        out[upto++] = (byte) 0xEF;
-        out[upto++] = (byte) 0xBF;
-        out[upto++] = (byte) 0xBD;
+        upto = newUpto;
       }
     }
-    // assert matches(s, offset, length, out, upto);
+    return upto;
+  }
+
+  private static int writeSurrogate(
+      int high, CharSequence s, int nextIndex, int end, byte[] out, int upto) {
+    if (high < 0xDC00 && nextIndex < end) {
+      final int low = s.charAt(nextIndex);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        final int utf32 = (high << 10) + low + SURROGATE_OFFSET;
+        out[upto++] = (byte) (0xF0 | (utf32 >> 18));
+        out[upto++] = (byte) (0x80 | ((utf32 >> 12) & 0x3F));
+        out[upto++] = (byte) (0x80 | ((utf32 >> 6) & 0x3F));
+        out[upto++] = (byte) (0x80 | (utf32 & 0x3F));
+        return upto;
+      }
+    }
+    out[upto++] = (byte) 0xEF;
+    out[upto++] = (byte) 0xBF;
+    out[upto++] = (byte) 0xBD;
+    return upto;
+  }
+
+  private static int utf16ToUtf8CharSequence(
+      CharSequence s, int offset, int length, byte[] out, int outOffset) {
+    final int end = offset + length;
+    int i = offset;
+    int upto = outOffset;
+    while (i < end) {
+      final int c = s.charAt(i);
+      if (c >= 0x80) {
+        return utf16ToUtf8CharSequenceSlow(s, i, end, out, upto);
+      }
+      out[upto++] = (byte) c;
+      i++;
+    }
+    return upto;
+  }
+
+  private static int utf16ToUtf8CharSequenceSlow(
+      CharSequence s, int i, int end, byte[] out, int upto) {
+    while (i < end) {
+      final int code = s.charAt(i++);
+      if (code < 0x80) {
+        out[upto++] = (byte) code;
+      } else if (code < 0x800) {
+        out[upto++] = (byte) (0xC0 | (code >> 6));
+        out[upto++] = (byte) (0x80 | (code & 0x3F));
+      } else if (code < 0xD800 || code > 0xDFFF) {
+        out[upto++] = (byte) (0xE0 | (code >> 12));
+        out[upto++] = (byte) (0x80 | ((code >> 6) & 0x3F));
+        out[upto++] = (byte) (0x80 | (code & 0x3F));
+      } else {
+        final int newUpto = writeSurrogate(code, s, i, end, out, upto);
+        if (newUpto == upto + 4) {
+          i++;
+        }
+        upto = newUpto;
+      }
+    }
     return upto;
   }
 
@@ -245,23 +311,48 @@ public final class UnicodeUtil {
    * @return the number of bytes written
    */
   public static int calcUTF16toUTF8Length(final CharSequence s, final int offset, final int len) {
+    if (s instanceof String str) {
+      return calcUTF16toUTF8LengthString(str, offset, len);
+    }
+    return calcUTF16toUTF8LengthCharSequence(s, offset, len);
+  }
+
+  private static int calcUTF16toUTF8LengthString(String s, int offset, int len) {
     final int end = offset + len;
+    int i = offset;
+    while (i < end) {
+      if (s.charAt(i) >= 0x80) {
+        return calcUTF16toUTF8LengthSlow(s, i, end, i - offset);
+      }
+      i++;
+    }
+    return len;
+  }
 
-    int res = 0;
-    for (int i = offset; i < end; i++) {
-      final int code = (int) s.charAt(i);
+  private static int calcUTF16toUTF8LengthCharSequence(CharSequence s, int offset, int len) {
+    final int end = offset + len;
+    int i = offset;
+    while (i < end) {
+      if (s.charAt(i) >= 0x80) {
+        return calcUTF16toUTF8LengthSlow(s, i, end, i - offset);
+      }
+      i++;
+    }
+    return len;
+  }
 
-      if (code < 0x80) res++;
-      else if (code < 0x800) {
+  private static int calcUTF16toUTF8LengthSlow(String s, int i, int end, int res) {
+    while (i < end) {
+      final int code = s.charAt(i++);
+      if (code < 0x80) {
+        res++;
+      } else if (code < 0x800) {
         res += 2;
       } else if (code < 0xD800 || code > 0xDFFF) {
         res += 3;
       } else {
-        // surrogate pair
-        // confirm valid high surrogate
-        if (code < 0xDC00 && (i < end - 1)) {
-          int utf32 = (int) s.charAt(i + 1);
-          // confirm valid low surrogate and write pair
+        if (code < 0xDC00 && i < end) {
+          int utf32 = s.charAt(i);
           if (utf32 >= 0xDC00 && utf32 <= 0xDFFF) {
             i++;
             res += 4;
@@ -271,7 +362,30 @@ public final class UnicodeUtil {
         res += 3;
       }
     }
+    return res;
+  }
 
+  private static int calcUTF16toUTF8LengthSlow(CharSequence s, int i, int end, int res) {
+    while (i < end) {
+      final int code = s.charAt(i++);
+      if (code < 0x80) {
+        res++;
+      } else if (code < 0x800) {
+        res += 2;
+      } else if (code < 0xD800 || code > 0xDFFF) {
+        res += 3;
+      } else {
+        if (code < 0xDC00 && i < end) {
+          int utf32 = s.charAt(i);
+          if (utf32 >= 0xDC00 && utf32 <= 0xDFFF) {
+            i++;
+            res += 4;
+            continue;
+          }
+        }
+        res += 3;
+      }
+    }
     return res;
   }
 
@@ -687,8 +801,40 @@ public final class UnicodeUtil {
     return UTF8toUTF16(bytesRef.bytes, bytesRef.offset, bytesRef.length, chars);
   }
 
+  private static final class SimpleCaseFoldTable {
+    static final char[][] PAGES = buildPages();
+
+    private static char[][] buildPages() {
+      char[][] pages = new char[256][];
+      for (int p = 0; p < 256; p++) {
+        int base = p << 8;
+        char[] page = null;
+        for (int off = 0; off < 256; off++) {
+          int cp = base | off;
+          int folded = SimpleCaseFolding.fold(cp);
+          assert (folded & ~0xFFFF) == 0 : "BMP codepoint folded to supplementary: " + cp;
+          if (folded != cp) {
+            if (page == null) {
+              page = new char[256];
+              for (int j = 0; j < 256; j++) {
+                page[j] = (char) (base | j);
+              }
+            }
+            page[off] = (char) folded;
+          }
+        }
+        pages[p] = page;
+      }
+      return pages;
+    }
+  }
+
   /** Returns the Unicode simple case folding of {@code codepoint}. */
   public static int foldCase(int codepoint) {
+    if ((codepoint & ~0xFFFF) == 0) {
+      final char[] page = SimpleCaseFoldTable.PAGES[codepoint >>> 8];
+      return page == null ? codepoint : page[codepoint & 0xFF];
+    }
     return SimpleCaseFolding.fold(codepoint);
   }
 }

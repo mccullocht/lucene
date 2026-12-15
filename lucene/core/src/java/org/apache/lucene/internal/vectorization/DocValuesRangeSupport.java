@@ -77,17 +77,57 @@ public interface DocValuesRangeSupport {
       long maxValue,
       FixedBitSet bitSet,
       int offset) {
-    for (int doc = fromDoc; doc < toDoc; doc++) {
-      long valueOffset = (long) doc * cardinality;
-      for (int i = 0; i < cardinality; i++) {
-        long value = values.get(valueOffset + i);
-        if (value >= minValue) {
-          if (value <= maxValue) {
-            bitSet.set(doc - offset);
+    if (cardinality == 1) {
+      rangeIntoBitSet(values, fromDoc, toDoc, minValue, maxValue, bitSet, offset);
+      return;
+    }
+    if (fromDoc >= toDoc || minValue > maxValue) {
+      return;
+    }
+    final long range = maxValue - minValue;
+    final int count = toDoc - fromDoc;
+    if (cardinality <= 3) {
+      final int docsPerBatch = Math.min(64, Math.max(1, 256 / cardinality));
+      final long[] buf = new long[Math.min(docsPerBatch, count) * cardinality];
+      for (int doc = fromDoc; doc < toDoc; ) {
+        final int chunkDocs = Math.min(docsPerBatch, toDoc - doc);
+        values.get((long) doc * cardinality, buf, 0, chunkDocs * cardinality);
+        long docMask = 0L;
+        for (int d = 0, base = 0; d < chunkDocs; d++, base += cardinality) {
+          boolean matched = false;
+          for (int k = 0; k < cardinality; k++) {
+            matched |= Long.compareUnsigned(buf[base + k] - minValue, range) <= 0;
           }
-          break;
+          docMask |= (matched ? 1L : 0L) << d;
+        }
+        if (docMask != 0L) {
+          bitSet.orMask(doc - offset, docMask, chunkDocs);
+        }
+        doc += chunkDocs;
+      }
+      return;
+    }
+
+    for (int doc = fromDoc; doc < toDoc; ) {
+      final int chunkDocs = Math.min(64, toDoc - doc);
+      long docMask = 0L;
+      for (int d = 0; d < chunkDocs; d++) {
+        final long valueOffset = (long) (doc + d) * cardinality;
+        for (int i = 0; i < cardinality; i++) {
+          final long value = values.get(valueOffset + i);
+          if (Long.compareUnsigned(value - minValue, range) <= 0) {
+            docMask |= 1L << d;
+            break;
+          }
+          if (value >= minValue) {
+            break;
+          }
         }
       }
+      if (docMask != 0L) {
+        bitSet.orMask(doc - offset, docMask, chunkDocs);
+      }
+      doc += chunkDocs;
     }
   }
 }

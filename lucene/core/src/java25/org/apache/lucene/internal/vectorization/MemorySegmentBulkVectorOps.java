@@ -22,22 +22,33 @@ import static org.apache.lucene.internal.vectorization.PanamaVectorUtilSupport.f
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
+import jdk.incubator.vector.ByteVector;
 import jdk.incubator.vector.FloatVector;
+import jdk.incubator.vector.IntVector;
+import jdk.incubator.vector.ShortVector;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorShape;
 import jdk.incubator.vector.VectorSpecies;
 
-/** Implementations of bulk vector comparison operations. Currently only supports float32. */
+/** Implementations of bulk vector comparison operations for float32 and signed byte vectors. */
 public final class MemorySegmentBulkVectorOps {
 
   static final VectorSpecies<Float> FLOAT_SPECIES =
       VectorSpecies.of(float.class, VectorShape.forBitSize(PREFERRED_VECTOR_BITSIZE));
+  static final VectorSpecies<Byte> BYTE_SPECIES =
+      VectorSpecies.of(byte.class, VectorShape.forBitSize(PREFERRED_VECTOR_BITSIZE));
+  static final VectorSpecies<Integer> INT_SPECIES =
+      VectorSpecies.of(int.class, VectorShape.forBitSize(PREFERRED_VECTOR_BITSIZE));
   static final ByteOrder LE = ByteOrder.LITTLE_ENDIAN;
+  static final ValueLayout.OfByte LAYOUT_BYTE = ValueLayout.JAVA_BYTE;
   static final ValueLayout.OfFloat LAYOUT_LE_FLOAT = ValueLayout.JAVA_FLOAT_UNALIGNED.withOrder(LE);
 
   public static final DotProduct DOT_INSTANCE = new DotProduct();
   public static final Cosine COS_INSTANCE = new Cosine();
   public static final SqrDistance SQR_INSTANCE = new SqrDistance();
+  public static final ByteDotProduct BYTE_DOT_INSTANCE = new ByteDotProduct();
+  public static final ByteCosine BYTE_COS_INSTANCE = new ByteCosine();
+  public static final ByteSqrDistance BYTE_SQR_INSTANCE = new ByteSqrDistance();
 
   private MemorySegmentBulkVectorOps() {}
 
@@ -405,6 +416,669 @@ public final class MemorySegmentBulkVectorOps {
       scores[1] = sum2;
       scores[2] = sum3;
       scores[3] = sum4;
+    }
+  }
+
+  /** Four-way signed-byte dot product implementation. */
+  public static final class ByteDotProduct {
+    private ByteDotProduct() {}
+
+    public void dotProductBulk(
+        MemorySegment seg,
+        int[] scores,
+        byte[] q,
+        long d1,
+        long d2,
+        long d3,
+        long d4,
+        int elementCount) {
+      int i = 0;
+      IntVector s1 = IntVector.zero(INT_SPECIES),
+          s2 = IntVector.zero(INT_SPECIES),
+          s3 = IntVector.zero(INT_SPECIES),
+          s4 = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(elementCount);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs = ByteVector.fromArray(BYTE_SPECIES, q, i).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        ShortVector ds1 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d1 + i, LE).reinterpretAsShorts();
+        ShortVector ds2 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d2 + i, LE).reinterpretAsShorts();
+        ShortVector ds3 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d3 + i, LE).reinterpretAsShorts();
+        ShortVector ds4 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d4 + i, LE).reinterpretAsShorts();
+
+        IntVector p1Lo =
+            qLo.mul(ds1.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p1Hi = qHi.mul(ds1.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s1 =
+            s1.add(p1Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector p2Lo =
+            qLo.mul(ds2.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p2Hi = qHi.mul(ds2.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s2 =
+            s2.add(p2Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector p3Lo =
+            qLo.mul(ds3.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p3Hi = qHi.mul(ds3.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s3 =
+            s3.add(p3Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector p4Lo =
+            qLo.mul(ds4.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p4Hi = qHi.mul(ds4.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s4 =
+            s4.add(p4Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+      }
+      int a = s1.reduceLanes(VectorOperators.ADD),
+          b = s2.reduceLanes(VectorOperators.ADD),
+          c = s3.reduceLanes(VectorOperators.ADD),
+          d = s4.reduceLanes(VectorOperators.ADD);
+      for (; i < elementCount; i++) {
+        int qv = q[i];
+        a += qv * seg.get(LAYOUT_BYTE, d1 + i);
+        b += qv * seg.get(LAYOUT_BYTE, d2 + i);
+        c += qv * seg.get(LAYOUT_BYTE, d3 + i);
+        d += qv * seg.get(LAYOUT_BYTE, d4 + i);
+      }
+      scores[0] = a;
+      scores[1] = b;
+      scores[2] = c;
+      scores[3] = d;
+    }
+
+    public void dotProductBulk(
+        MemorySegment seg,
+        int[] scores,
+        long q,
+        long d1,
+        long d2,
+        long d3,
+        long d4,
+        int elementCount) {
+      int i = 0;
+      IntVector s1 = IntVector.zero(INT_SPECIES),
+          s2 = IntVector.zero(INT_SPECIES),
+          s3 = IntVector.zero(INT_SPECIES),
+          s4 = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(elementCount);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, q + i, LE).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        ShortVector ds1 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d1 + i, LE).reinterpretAsShorts();
+        ShortVector ds2 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d2 + i, LE).reinterpretAsShorts();
+        ShortVector ds3 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d3 + i, LE).reinterpretAsShorts();
+        ShortVector ds4 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d4 + i, LE).reinterpretAsShorts();
+
+        IntVector p1Lo =
+            qLo.mul(ds1.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p1Hi = qHi.mul(ds1.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s1 =
+            s1.add(p1Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector p2Lo =
+            qLo.mul(ds2.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p2Hi = qHi.mul(ds2.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s2 =
+            s2.add(p2Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector p3Lo =
+            qLo.mul(ds3.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p3Hi = qHi.mul(ds3.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s3 =
+            s3.add(p3Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector p4Lo =
+            qLo.mul(ds4.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8))
+                .reinterpretAsInts();
+        IntVector p4Hi = qHi.mul(ds4.lanewise(VectorOperators.ASHR, 8)).reinterpretAsInts();
+        s4 =
+            s4.add(p4Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+      }
+      int a = s1.reduceLanes(VectorOperators.ADD),
+          b = s2.reduceLanes(VectorOperators.ADD),
+          c = s3.reduceLanes(VectorOperators.ADD),
+          d = s4.reduceLanes(VectorOperators.ADD);
+      for (; i < elementCount; i++) {
+        int qv = seg.get(LAYOUT_BYTE, q + i);
+        a += qv * seg.get(LAYOUT_BYTE, d1 + i);
+        b += qv * seg.get(LAYOUT_BYTE, d2 + i);
+        c += qv * seg.get(LAYOUT_BYTE, d3 + i);
+        d += qv * seg.get(LAYOUT_BYTE, d4 + i);
+      }
+      scores[0] = a;
+      scores[1] = b;
+      scores[2] = c;
+      scores[3] = d;
+    }
+  }
+
+  /** Four-way signed-byte squared-distance implementation. */
+  public static final class ByteSqrDistance {
+    private ByteSqrDistance() {}
+
+    public void sqrDistanceBulk(
+        MemorySegment seg,
+        int[] scores,
+        byte[] q,
+        long d1,
+        long d2,
+        long d3,
+        long d4,
+        int elementCount) {
+      int i = 0;
+      IntVector s1 = IntVector.zero(INT_SPECIES),
+          s2 = IntVector.zero(INT_SPECIES),
+          s3 = IntVector.zero(INT_SPECIES),
+          s4 = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(elementCount);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs = ByteVector.fromArray(BYTE_SPECIES, q, i).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        ShortVector ds1 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d1 + i, LE).reinterpretAsShorts();
+        ShortVector ds2 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d2 + i, LE).reinterpretAsShorts();
+        ShortVector ds3 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d3 + i, LE).reinterpretAsShorts();
+        ShortVector ds4 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d4 + i, LE).reinterpretAsShorts();
+        ShortVector diff1Lo =
+            qLo.sub(ds1.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff1Hi = qHi.sub(ds1.lanewise(VectorOperators.ASHR, 8));
+        IntVector p1Lo = diff1Lo.mul(diff1Lo).reinterpretAsInts();
+        IntVector p1Hi = diff1Hi.mul(diff1Hi).reinterpretAsInts();
+        s1 =
+            s1.add(p1Lo.and(0xFFFF))
+                .add(p1Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p1Hi.and(0xFFFF))
+                .add(p1Hi.lanewise(VectorOperators.LSHR, 16));
+        ShortVector diff2Lo =
+            qLo.sub(ds2.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff2Hi = qHi.sub(ds2.lanewise(VectorOperators.ASHR, 8));
+        IntVector p2Lo = diff2Lo.mul(diff2Lo).reinterpretAsInts();
+        IntVector p2Hi = diff2Hi.mul(diff2Hi).reinterpretAsInts();
+        s2 =
+            s2.add(p2Lo.and(0xFFFF))
+                .add(p2Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p2Hi.and(0xFFFF))
+                .add(p2Hi.lanewise(VectorOperators.LSHR, 16));
+        ShortVector diff3Lo =
+            qLo.sub(ds3.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff3Hi = qHi.sub(ds3.lanewise(VectorOperators.ASHR, 8));
+        IntVector p3Lo = diff3Lo.mul(diff3Lo).reinterpretAsInts();
+        IntVector p3Hi = diff3Hi.mul(diff3Hi).reinterpretAsInts();
+        s3 =
+            s3.add(p3Lo.and(0xFFFF))
+                .add(p3Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p3Hi.and(0xFFFF))
+                .add(p3Hi.lanewise(VectorOperators.LSHR, 16));
+        ShortVector diff4Lo =
+            qLo.sub(ds4.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff4Hi = qHi.sub(ds4.lanewise(VectorOperators.ASHR, 8));
+        IntVector p4Lo = diff4Lo.mul(diff4Lo).reinterpretAsInts();
+        IntVector p4Hi = diff4Hi.mul(diff4Hi).reinterpretAsInts();
+        s4 =
+            s4.add(p4Lo.and(0xFFFF))
+                .add(p4Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p4Hi.and(0xFFFF))
+                .add(p4Hi.lanewise(VectorOperators.LSHR, 16));
+      }
+      int a = s1.reduceLanes(VectorOperators.ADD),
+          b = s2.reduceLanes(VectorOperators.ADD),
+          c = s3.reduceLanes(VectorOperators.ADD),
+          d = s4.reduceLanes(VectorOperators.ADD);
+      for (; i < elementCount; i++) {
+        int qv = q[i],
+            x = qv - seg.get(LAYOUT_BYTE, d1 + i),
+            y = qv - seg.get(LAYOUT_BYTE, d2 + i),
+            z = qv - seg.get(LAYOUT_BYTE, d3 + i),
+            w = qv - seg.get(LAYOUT_BYTE, d4 + i);
+        a += x * x;
+        b += y * y;
+        c += z * z;
+        d += w * w;
+      }
+      scores[0] = a;
+      scores[1] = b;
+      scores[2] = c;
+      scores[3] = d;
+    }
+
+    public void sqrDistanceBulk(
+        MemorySegment seg,
+        int[] scores,
+        long q,
+        long d1,
+        long d2,
+        long d3,
+        long d4,
+        int elementCount) {
+      int i = 0;
+      IntVector s1 = IntVector.zero(INT_SPECIES),
+          s2 = IntVector.zero(INT_SPECIES),
+          s3 = IntVector.zero(INT_SPECIES),
+          s4 = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(elementCount);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, q + i, LE).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        ShortVector ds1 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d1 + i, LE).reinterpretAsShorts();
+        ShortVector ds2 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d2 + i, LE).reinterpretAsShorts();
+        ShortVector ds3 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d3 + i, LE).reinterpretAsShorts();
+        ShortVector ds4 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d4 + i, LE).reinterpretAsShorts();
+        ShortVector diff1Lo =
+            qLo.sub(ds1.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff1Hi = qHi.sub(ds1.lanewise(VectorOperators.ASHR, 8));
+        IntVector p1Lo = diff1Lo.mul(diff1Lo).reinterpretAsInts();
+        IntVector p1Hi = diff1Hi.mul(diff1Hi).reinterpretAsInts();
+        s1 =
+            s1.add(p1Lo.and(0xFFFF))
+                .add(p1Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p1Hi.and(0xFFFF))
+                .add(p1Hi.lanewise(VectorOperators.LSHR, 16));
+        ShortVector diff2Lo =
+            qLo.sub(ds2.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff2Hi = qHi.sub(ds2.lanewise(VectorOperators.ASHR, 8));
+        IntVector p2Lo = diff2Lo.mul(diff2Lo).reinterpretAsInts();
+        IntVector p2Hi = diff2Hi.mul(diff2Hi).reinterpretAsInts();
+        s2 =
+            s2.add(p2Lo.and(0xFFFF))
+                .add(p2Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p2Hi.and(0xFFFF))
+                .add(p2Hi.lanewise(VectorOperators.LSHR, 16));
+        ShortVector diff3Lo =
+            qLo.sub(ds3.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff3Hi = qHi.sub(ds3.lanewise(VectorOperators.ASHR, 8));
+        IntVector p3Lo = diff3Lo.mul(diff3Lo).reinterpretAsInts();
+        IntVector p3Hi = diff3Hi.mul(diff3Hi).reinterpretAsInts();
+        s3 =
+            s3.add(p3Lo.and(0xFFFF))
+                .add(p3Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p3Hi.and(0xFFFF))
+                .add(p3Hi.lanewise(VectorOperators.LSHR, 16));
+        ShortVector diff4Lo =
+            qLo.sub(ds4.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8));
+        ShortVector diff4Hi = qHi.sub(ds4.lanewise(VectorOperators.ASHR, 8));
+        IntVector p4Lo = diff4Lo.mul(diff4Lo).reinterpretAsInts();
+        IntVector p4Hi = diff4Hi.mul(diff4Hi).reinterpretAsInts();
+        s4 =
+            s4.add(p4Lo.and(0xFFFF))
+                .add(p4Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(p4Hi.and(0xFFFF))
+                .add(p4Hi.lanewise(VectorOperators.LSHR, 16));
+      }
+      int a = s1.reduceLanes(VectorOperators.ADD),
+          b = s2.reduceLanes(VectorOperators.ADD),
+          c = s3.reduceLanes(VectorOperators.ADD),
+          d = s4.reduceLanes(VectorOperators.ADD);
+      for (; i < elementCount; i++) {
+        int qv = seg.get(LAYOUT_BYTE, q + i),
+            x = qv - seg.get(LAYOUT_BYTE, d1 + i),
+            y = qv - seg.get(LAYOUT_BYTE, d2 + i),
+            z = qv - seg.get(LAYOUT_BYTE, d3 + i),
+            w = qv - seg.get(LAYOUT_BYTE, d4 + i);
+        a += x * x;
+        b += y * y;
+        c += z * z;
+        d += w * w;
+      }
+      scores[0] = a;
+      scores[1] = b;
+      scores[2] = c;
+      scores[3] = d;
+    }
+  }
+
+  /** Four-way signed-byte cosine implementation. */
+  public static final class ByteCosine {
+    private ByteCosine() {}
+
+    public int normSquared(byte[] q) {
+      int i = 0;
+      IntVector sum = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(q.length);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs = ByteVector.fromArray(BYTE_SPECIES, q, i).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        IntVector nLo = qLo.mul(qLo).reinterpretAsInts();
+        IntVector nHi = qHi.mul(qHi).reinterpretAsInts();
+        sum =
+            sum.add(nLo.and(0xFFFF))
+                .add(nLo.lanewise(VectorOperators.LSHR, 16))
+                .add(nHi.and(0xFFFF))
+                .add(nHi.lanewise(VectorOperators.LSHR, 16));
+      }
+      int result = sum.reduceLanes(VectorOperators.ADD);
+      for (; i < q.length; i++) result += q[i] * q[i];
+      return result;
+    }
+
+    public int normSquared(MemorySegment seg, long q, int elementCount) {
+      int i = 0;
+      IntVector sum = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(elementCount);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, q + i, LE).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        IntVector nLo = qLo.mul(qLo).reinterpretAsInts();
+        IntVector nHi = qHi.mul(qHi).reinterpretAsInts();
+        sum =
+            sum.add(nLo.and(0xFFFF))
+                .add(nLo.lanewise(VectorOperators.LSHR, 16))
+                .add(nHi.and(0xFFFF))
+                .add(nHi.lanewise(VectorOperators.LSHR, 16));
+      }
+      int result = sum.reduceLanes(VectorOperators.ADD);
+      for (; i < elementCount; i++) {
+        int v = seg.get(LAYOUT_BYTE, q + i);
+        result += v * v;
+      }
+      return result;
+    }
+
+    public void cosineBulk(
+        MemorySegment seg,
+        float[] scores,
+        byte[] q,
+        int qNorm,
+        long d1,
+        long d2,
+        long d3,
+        long d4,
+        int elementCount) {
+      int i = 0;
+      IntVector s1 = IntVector.zero(INT_SPECIES),
+          s2 = IntVector.zero(INT_SPECIES),
+          s3 = IntVector.zero(INT_SPECIES),
+          s4 = IntVector.zero(INT_SPECIES);
+      IntVector n1 = IntVector.zero(INT_SPECIES),
+          n2 = IntVector.zero(INT_SPECIES),
+          n3 = IntVector.zero(INT_SPECIES),
+          n4 = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(elementCount);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs = ByteVector.fromArray(BYTE_SPECIES, q, i).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        ShortVector ds1 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d1 + i, LE).reinterpretAsShorts();
+        ShortVector ds2 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d2 + i, LE).reinterpretAsShorts();
+        ShortVector ds3 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d3 + i, LE).reinterpretAsShorts();
+        ShortVector ds4 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d4 + i, LE).reinterpretAsShorts();
+        ShortVector d1Lo = ds1.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d1Hi = ds1.lanewise(VectorOperators.ASHR, 8);
+        ShortVector d2Lo = ds2.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d2Hi = ds2.lanewise(VectorOperators.ASHR, 8);
+        ShortVector d3Lo = ds3.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d3Hi = ds3.lanewise(VectorOperators.ASHR, 8);
+        ShortVector d4Lo = ds4.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d4Hi = ds4.lanewise(VectorOperators.ASHR, 8);
+
+        IntVector p1Lo = qLo.mul(d1Lo).reinterpretAsInts();
+        IntVector p1Hi = qHi.mul(d1Hi).reinterpretAsInts();
+        s1 =
+            s1.add(p1Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z1Lo = d1Lo.mul(d1Lo).reinterpretAsInts();
+        IntVector z1Hi = d1Hi.mul(d1Hi).reinterpretAsInts();
+        n1 =
+            n1.add(z1Lo.and(0xFFFF))
+                .add(z1Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z1Hi.and(0xFFFF))
+                .add(z1Hi.lanewise(VectorOperators.LSHR, 16));
+        IntVector p2Lo = qLo.mul(d2Lo).reinterpretAsInts();
+        IntVector p2Hi = qHi.mul(d2Hi).reinterpretAsInts();
+        s2 =
+            s2.add(p2Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z2Lo = d2Lo.mul(d2Lo).reinterpretAsInts();
+        IntVector z2Hi = d2Hi.mul(d2Hi).reinterpretAsInts();
+        n2 =
+            n2.add(z2Lo.and(0xFFFF))
+                .add(z2Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z2Hi.and(0xFFFF))
+                .add(z2Hi.lanewise(VectorOperators.LSHR, 16));
+        IntVector p3Lo = qLo.mul(d3Lo).reinterpretAsInts();
+        IntVector p3Hi = qHi.mul(d3Hi).reinterpretAsInts();
+        s3 =
+            s3.add(p3Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z3Lo = d3Lo.mul(d3Lo).reinterpretAsInts();
+        IntVector z3Hi = d3Hi.mul(d3Hi).reinterpretAsInts();
+        n3 =
+            n3.add(z3Lo.and(0xFFFF))
+                .add(z3Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z3Hi.and(0xFFFF))
+                .add(z3Hi.lanewise(VectorOperators.LSHR, 16));
+        IntVector p4Lo = qLo.mul(d4Lo).reinterpretAsInts();
+        IntVector p4Hi = qHi.mul(d4Hi).reinterpretAsInts();
+        s4 =
+            s4.add(p4Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z4Lo = d4Lo.mul(d4Lo).reinterpretAsInts();
+        IntVector z4Hi = d4Hi.mul(d4Hi).reinterpretAsInts();
+        n4 =
+            n4.add(z4Lo.and(0xFFFF))
+                .add(z4Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z4Hi.and(0xFFFF))
+                .add(z4Hi.lanewise(VectorOperators.LSHR, 16));
+      }
+      int a = s1.reduceLanes(VectorOperators.ADD),
+          b = s2.reduceLanes(VectorOperators.ADD),
+          c = s3.reduceLanes(VectorOperators.ADD),
+          d = s4.reduceLanes(VectorOperators.ADD);
+      int x = n1.reduceLanes(VectorOperators.ADD),
+          y = n2.reduceLanes(VectorOperators.ADD),
+          z = n3.reduceLanes(VectorOperators.ADD),
+          w = n4.reduceLanes(VectorOperators.ADD);
+      for (; i < elementCount; i++) {
+        int qv = q[i],
+            v1 = seg.get(LAYOUT_BYTE, d1 + i),
+            v2 = seg.get(LAYOUT_BYTE, d2 + i),
+            v3 = seg.get(LAYOUT_BYTE, d3 + i),
+            v4 = seg.get(LAYOUT_BYTE, d4 + i);
+        a += qv * v1;
+        b += qv * v2;
+        c += qv * v3;
+        d += qv * v4;
+        x += v1 * v1;
+        y += v2 * v2;
+        z += v3 * v3;
+        w += v4 * v4;
+      }
+      finish(scores, qNorm, a, b, c, d, x, y, z, w);
+    }
+
+    public void cosineBulk(
+        MemorySegment seg,
+        float[] scores,
+        long q,
+        int qNorm,
+        long d1,
+        long d2,
+        long d3,
+        long d4,
+        int elementCount) {
+      int i = 0;
+      IntVector s1 = IntVector.zero(INT_SPECIES),
+          s2 = IntVector.zero(INT_SPECIES),
+          s3 = IntVector.zero(INT_SPECIES),
+          s4 = IntVector.zero(INT_SPECIES);
+      IntVector n1 = IntVector.zero(INT_SPECIES),
+          n2 = IntVector.zero(INT_SPECIES),
+          n3 = IntVector.zero(INT_SPECIES),
+          n4 = IntVector.zero(INT_SPECIES);
+      final int limit = BYTE_SPECIES.loopBound(elementCount);
+      for (; i < limit; i += BYTE_SPECIES.length()) {
+        ShortVector qs =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, q + i, LE).reinterpretAsShorts();
+        ShortVector qLo = qs.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector qHi = qs.lanewise(VectorOperators.ASHR, 8);
+        ShortVector ds1 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d1 + i, LE).reinterpretAsShorts();
+        ShortVector ds2 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d2 + i, LE).reinterpretAsShorts();
+        ShortVector ds3 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d3 + i, LE).reinterpretAsShorts();
+        ShortVector ds4 =
+            ByteVector.fromMemorySegment(BYTE_SPECIES, seg, d4 + i, LE).reinterpretAsShorts();
+        ShortVector d1Lo = ds1.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d1Hi = ds1.lanewise(VectorOperators.ASHR, 8);
+        ShortVector d2Lo = ds2.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d2Hi = ds2.lanewise(VectorOperators.ASHR, 8);
+        ShortVector d3Lo = ds3.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d3Hi = ds3.lanewise(VectorOperators.ASHR, 8);
+        ShortVector d4Lo = ds4.lanewise(VectorOperators.LSHL, 8).lanewise(VectorOperators.ASHR, 8);
+        ShortVector d4Hi = ds4.lanewise(VectorOperators.ASHR, 8);
+
+        IntVector p1Lo = qLo.mul(d1Lo).reinterpretAsInts();
+        IntVector p1Hi = qHi.mul(d1Hi).reinterpretAsInts();
+        s1 =
+            s1.add(p1Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p1Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z1Lo = d1Lo.mul(d1Lo).reinterpretAsInts();
+        IntVector z1Hi = d1Hi.mul(d1Hi).reinterpretAsInts();
+        n1 =
+            n1.add(z1Lo.and(0xFFFF))
+                .add(z1Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z1Hi.and(0xFFFF))
+                .add(z1Hi.lanewise(VectorOperators.LSHR, 16));
+        IntVector p2Lo = qLo.mul(d2Lo).reinterpretAsInts();
+        IntVector p2Hi = qHi.mul(d2Hi).reinterpretAsInts();
+        s2 =
+            s2.add(p2Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p2Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z2Lo = d2Lo.mul(d2Lo).reinterpretAsInts();
+        IntVector z2Hi = d2Hi.mul(d2Hi).reinterpretAsInts();
+        n2 =
+            n2.add(z2Lo.and(0xFFFF))
+                .add(z2Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z2Hi.and(0xFFFF))
+                .add(z2Hi.lanewise(VectorOperators.LSHR, 16));
+        IntVector p3Lo = qLo.mul(d3Lo).reinterpretAsInts();
+        IntVector p3Hi = qHi.mul(d3Hi).reinterpretAsInts();
+        s3 =
+            s3.add(p3Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p3Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z3Lo = d3Lo.mul(d3Lo).reinterpretAsInts();
+        IntVector z3Hi = d3Hi.mul(d3Hi).reinterpretAsInts();
+        n3 =
+            n3.add(z3Lo.and(0xFFFF))
+                .add(z3Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z3Hi.and(0xFFFF))
+                .add(z3Hi.lanewise(VectorOperators.LSHR, 16));
+        IntVector p4Lo = qLo.mul(d4Lo).reinterpretAsInts();
+        IntVector p4Hi = qHi.mul(d4Hi).reinterpretAsInts();
+        s4 =
+            s4.add(p4Lo.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Lo.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.ASHR, 16))
+                .add(p4Hi.lanewise(VectorOperators.LSHL, 16).lanewise(VectorOperators.ASHR, 16));
+        IntVector z4Lo = d4Lo.mul(d4Lo).reinterpretAsInts();
+        IntVector z4Hi = d4Hi.mul(d4Hi).reinterpretAsInts();
+        n4 =
+            n4.add(z4Lo.and(0xFFFF))
+                .add(z4Lo.lanewise(VectorOperators.LSHR, 16))
+                .add(z4Hi.and(0xFFFF))
+                .add(z4Hi.lanewise(VectorOperators.LSHR, 16));
+      }
+      int a = s1.reduceLanes(VectorOperators.ADD),
+          b = s2.reduceLanes(VectorOperators.ADD),
+          c = s3.reduceLanes(VectorOperators.ADD),
+          d = s4.reduceLanes(VectorOperators.ADD);
+      int x = n1.reduceLanes(VectorOperators.ADD),
+          y = n2.reduceLanes(VectorOperators.ADD),
+          z = n3.reduceLanes(VectorOperators.ADD),
+          w = n4.reduceLanes(VectorOperators.ADD);
+      for (; i < elementCount; i++) {
+        int qv = seg.get(LAYOUT_BYTE, q + i),
+            v1 = seg.get(LAYOUT_BYTE, d1 + i),
+            v2 = seg.get(LAYOUT_BYTE, d2 + i),
+            v3 = seg.get(LAYOUT_BYTE, d3 + i),
+            v4 = seg.get(LAYOUT_BYTE, d4 + i);
+        a += qv * v1;
+        b += qv * v2;
+        c += qv * v3;
+        d += qv * v4;
+        x += v1 * v1;
+        y += v2 * v2;
+        z += v3 * v3;
+        w += v4 * v4;
+      }
+      finish(scores, qNorm, a, b, c, d, x, y, z, w);
+    }
+
+    private static void finish(
+        float[] scores, int qNorm, int s1, int s2, int s3, int s4, int n1, int n2, int n3, int n4) {
+      double q = (double) qNorm;
+      scores[0] = (float) (s1 / Math.sqrt(q * (double) n1));
+      scores[1] = (float) (s2 / Math.sqrt(q * (double) n2));
+      scores[2] = (float) (s3 / Math.sqrt(q * (double) n3));
+      scores[3] = (float) (s4 / Math.sqrt(q * (double) n4));
     }
   }
 }

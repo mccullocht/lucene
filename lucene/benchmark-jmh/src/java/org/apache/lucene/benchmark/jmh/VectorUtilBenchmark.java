@@ -18,6 +18,8 @@ package org.apache.lucene.benchmark.jmh;
 
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import org.apache.lucene.internal.vectorization.VectorUtilSupport;
+import org.apache.lucene.internal.vectorization.VectorizationProvider;
 import org.apache.lucene.util.VectorUtil;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -44,6 +46,9 @@ import org.openjdk.jmh.annotations.Warmup;
     value = 3,
     jvmArgsAppend = {"-Xmx2g", "-Xms2g", "-XX:+AlwaysPreTouch"})
 public class VectorUtilBenchmark {
+  private static final VectorUtilSupport VECTOR_UTIL =
+      VectorizationProvider.getInstance().getVectorUtilSupport();
+
   static void compressBytes(byte[] raw, byte[] compressed) {
     for (int i = 0; i < compressed.length; ++i) {
       int v = (raw[i] << 4) | raw[compressed.length + i];
@@ -384,6 +389,79 @@ public class VectorUtilBenchmark {
   @Benchmark
   public float fp16DotProductScalar() {
     return VectorUtil.dotProduct(shortsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16DotProductVector() {
+    return VectorUtil.dotProduct(shortsA, shortsB);
+  }
+
+  @Benchmark
+  public float fp16CosineScalar() {
+    return VectorUtil.cosine(shortsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16CosineVector() {
+    return VectorUtil.cosine(shortsA, shortsB);
+  }
+
+  @Benchmark
+  public float fp16SquareScalar() {
+    return VectorUtil.squareDistance(shortsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16SquareVector() {
+    return VectorUtil.squareDistance(shortsA, shortsB);
+  }
+
+  @Benchmark
+  public float fp16AsymDotProductScalar() {
+    return VECTOR_UTIL.dotProduct(floatsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16AsymDotProductVector() {
+    return VECTOR_UTIL.dotProduct(floatsA, shortsB);
+  }
+
+  @Benchmark
+  public float fp16AsymCosineScalar() {
+    return VECTOR_UTIL.cosine(floatsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16AsymCosineVector() {
+    return VECTOR_UTIL.cosine(floatsA, shortsB);
+  }
+
+  @Benchmark
+  public float fp16AsymSquareScalar() {
+    return VECTOR_UTIL.squareDistance(floatsA, shortsB);
+  }
+
+  @Benchmark
+  @Fork(
+      value = 15,
+      jvmArgsPrepend = {"--add-modules=jdk.incubator.vector"})
+  public float fp16AsymSquareVector() {
+    return VECTOR_UTIL.squareDistance(floatsA, shortsB);
   }
 
   @Benchmark

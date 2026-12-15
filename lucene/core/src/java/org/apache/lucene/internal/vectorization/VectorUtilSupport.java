@@ -17,6 +17,9 @@
 
 package org.apache.lucene.internal.vectorization;
 
+import org.apache.lucene.index.VectorSimilarityFunction;
+import org.apache.lucene.util.VectorUtil;
+
 /**
  * Interface for implementations of VectorUtil support.
  *
@@ -32,17 +35,47 @@ public interface VectorUtilSupport {
    */
   float dotProduct(short[] a, short[] b);
 
+  /** Calculates the dot product of a float32 vector and a float16 (short[]) vector. */
+  float dotProduct(float[] a, short[] b);
+
   /** Returns the cosine similarity between the two vectors. */
   float cosine(float[] v1, float[] v2);
 
   /** Returns the cosine similarity between the two vectors. */
   float cosine(short[] v1, short[] v2);
 
+  /** Returns the cosine similarity between a float32 vector and a float16 (short[]) vector. */
+  float cosine(float[] v1, short[] v2);
+
   /** Returns the sum of squared differences of the two vectors. */
   float squareDistance(float[] a, float[] b);
 
   /** Returns the sum of squared differences of the two vectors. */
   float squareDistance(short[] a, short[] b);
+
+  /** Returns the sum of squared differences between a float32 vector and a float16 vector. */
+  float squareDistance(float[] a, short[] b);
+
+  /** Converts a float16 (short[]) vector into a float32 (float[]) vector. */
+  default void float16ToFloat(short[] src, float[] dst) {
+    assert src.length == dst.length : "Vector lengths must match";
+    for (int i = 0; i < src.length; i++) {
+      dst[i] = Float.float16ToFloat(src[i]);
+    }
+  }
+
+  /**
+   * Computes the similarity score between a float32 vector and a float16 ({@code short[]}) vector.
+   */
+  default float compare(VectorSimilarityFunction similarityFunction, float[] v1, short[] v2) {
+    assert v1.length == v2.length : "vector dimensions differ: " + v1.length + "!=" + v2.length;
+    return switch (similarityFunction) {
+      case EUCLIDEAN -> VectorUtil.normalizeDistanceToUnitInterval(squareDistance(v1, v2));
+      case DOT_PRODUCT -> VectorUtil.normalizeToUnitInterval(dotProduct(v1, v2));
+      case COSINE -> VectorUtil.normalizeToUnitInterval(cosine(v1, v2));
+      case MAXIMUM_INNER_PRODUCT -> VectorUtil.scaleMaxInnerProductScore(dotProduct(v1, v2));
+    };
+  }
 
   /** Returns the dot product computed over signed bytes. */
   int dotProduct(byte[] a, byte[] b);

@@ -16,6 +16,8 @@
  */
 package org.apache.lucene.util;
 
+import java.util.Arrays;
+
 /**
  * Abstraction over an array of longs.
  *
@@ -31,6 +33,13 @@ public abstract class LongValues {
         public long get(long index) {
           return index;
         }
+
+        @Override
+        public void get(long index, long[] dst, int dstOffset, int length) {
+          for (int i = 0; i < length; i++) {
+            dst[dstOffset + i] = index + i;
+          }
+        }
       };
 
   public static final LongValues ZEROES =
@@ -40,8 +49,23 @@ public abstract class LongValues {
         public long get(long index) {
           return 0;
         }
+
+        @Override
+        public void get(long index, long[] dst, int dstOffset, int length) {
+          Arrays.fill(dst, dstOffset, dstOffset + length, 0L);
+        }
       };
 
   /** Get value at <code>index</code>. */
   public abstract long get(long index);
+
+  /**
+   * Bulk-reads {@code length} contiguous values starting at {@code index} into {@code dst[dstOffset
+   * .. dstOffset + length - 1]}.
+   */
+  public void get(long index, long[] dst, int dstOffset, int length) {
+    for (int i = 0; i < length; i++) {
+      dst[dstOffset + i] = get(index + i);
+    }
+  }
 }

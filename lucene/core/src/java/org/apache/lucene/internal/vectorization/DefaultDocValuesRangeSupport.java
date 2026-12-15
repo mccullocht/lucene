@@ -35,12 +35,33 @@ final class DefaultDocValuesRangeSupport implements DocValuesRangeSupport {
       long maxValue,
       FixedBitSet bitSet,
       int offset) {
-    // Scalar fallback implementation
-    for (int d = fromDoc; d < toDoc; d++) {
-      long v = values.get(d);
-      if (v >= minValue && v <= maxValue) {
-        bitSet.set(d - offset);
+    if (fromDoc >= toDoc || minValue > maxValue) {
+      return;
+    }
+    final long range = maxValue - minValue;
+    final int count = toDoc - fromDoc;
+    if (count < 8) {
+      for (int d = fromDoc; d < toDoc; d++) {
+        if (Long.compareUnsigned(values.get(d) - minValue, range) <= 0) {
+          bitSet.set(d - offset);
+        }
       }
+      return;
+    }
+
+    final long[] buf = new long[Math.min(64, count)];
+    for (int d = fromDoc; d < toDoc; ) {
+      final int chunk = Math.min(64, toDoc - d);
+      values.get(d, buf, 0, chunk);
+      long mask = 0L;
+      for (int i = 0; i < chunk; i++) {
+        final long inRange = Long.compareUnsigned(buf[i] - minValue, range) <= 0 ? 1L : 0L;
+        mask |= inRange << i;
+      }
+      if (mask != 0L) {
+        bitSet.orMask(d - offset, mask, chunk);
+      }
+      d += chunk;
     }
   }
 }

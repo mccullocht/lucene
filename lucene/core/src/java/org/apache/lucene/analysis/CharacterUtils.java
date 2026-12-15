@@ -56,15 +56,30 @@ public final class CharacterUtils {
     assert 0 <= offset && offset <= buffer.length;
     for (int i = offset; i < limit; i++) {
       char c = buffer[i];
-      if (c > 127) { // non-ASCII: switch to full Unicode path from here onward
-        while (i < limit) {
-          i +=
-              Character.toChars(
-                  Character.toLowerCase(Character.codePointAt(buffer, i, limit)), buffer, i);
-        }
+      if (c > 127) {
+        toLowerCaseUnicode(buffer, i, limit);
         return;
       } else if (c >= 'A' && c <= 'Z') {
         buffer[i] = (char) (c | 32); // set bit 5 to lowercase ASCII
+      }
+    }
+  }
+
+  private static void toLowerCaseUnicode(final char[] buffer, int i, final int limit) {
+    while (i < limit) {
+      final char c = buffer[i];
+      if (c <= 127) {
+        if (c >= 'A' && c <= 'Z') {
+          buffer[i] = (char) (c | 32);
+        }
+        i++;
+      } else if (!Character.isHighSurrogate(c)) {
+        buffer[i] = Character.toLowerCase(c);
+        i++;
+      } else {
+        i +=
+            Character.toChars(
+                Character.toLowerCase(Character.codePointAt(buffer, i, limit)), buffer, i);
       }
     }
   }
@@ -81,15 +96,30 @@ public final class CharacterUtils {
     assert 0 <= offset && offset <= buffer.length;
     for (int i = offset; i < limit; i++) {
       char c = buffer[i];
-      if (c > 127) { // non-ASCII: switch to full Unicode path from here onward
-        while (i < limit) {
-          i +=
-              Character.toChars(
-                  UnicodeUtil.foldCase(Character.codePointAt(buffer, i, limit)), buffer, i);
-        }
+      if (c > 127) {
+        simpleCaseFoldUnicode(buffer, i, limit);
         return;
       } else if (c >= 'A' && c <= 'Z') {
         buffer[i] = (char) (c | 32); // set bit 5 to lowercase ASCII
+      }
+    }
+  }
+
+  private static void simpleCaseFoldUnicode(final char[] buffer, int i, final int limit) {
+    while (i < limit) {
+      final char c = buffer[i];
+      if (c <= 127) {
+        if (c >= 'A' && c <= 'Z') {
+          buffer[i] = (char) (c | 32);
+        }
+        i++;
+      } else if (!Character.isHighSurrogate(c)) {
+        buffer[i] = (char) UnicodeUtil.foldCase(c);
+        i++;
+      } else {
+        i +=
+            Character.toChars(
+                UnicodeUtil.foldCase(Character.codePointAt(buffer, i, limit)), buffer, i);
       }
     }
   }
@@ -105,10 +135,33 @@ public final class CharacterUtils {
   public static void toUpperCase(final char[] buffer, final int offset, final int limit) {
     assert buffer.length >= limit;
     assert 0 <= offset && offset <= buffer.length;
-    for (int i = offset; i < limit; ) {
-      i +=
-          Character.toChars(
-              Character.toUpperCase(Character.codePointAt(buffer, i, limit)), buffer, i);
+    for (int i = offset; i < limit; i++) {
+      char c = buffer[i];
+      if (c > 127) {
+        toUpperCaseUnicode(buffer, i, limit);
+        return;
+      } else if (c >= 'a' && c <= 'z') {
+        buffer[i] = (char) (c & ~32);
+      }
+    }
+  }
+
+  private static void toUpperCaseUnicode(final char[] buffer, int i, final int limit) {
+    while (i < limit) {
+      final char c = buffer[i];
+      if (c <= 127) {
+        if (c >= 'a' && c <= 'z') {
+          buffer[i] = (char) (c & ~32);
+        }
+        i++;
+      } else if (!Character.isHighSurrogate(c)) {
+        buffer[i] = Character.toUpperCase(c);
+        i++;
+      } else {
+        i +=
+            Character.toChars(
+                Character.toUpperCase(Character.codePointAt(buffer, i, limit)), buffer, i);
+      }
     }
   }
 
