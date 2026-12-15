@@ -344,6 +344,29 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
 
   @Override
   @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
+  public float dotProduct(float[] a, short[] b) {
+    assert a.length == b.length : "Vector lengths must match";
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.dotProduct(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = FloatVector.fromArray(FLOAT_SPECIES, a, i);
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      acc = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, acc) : fa.mul(fb).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      res = fma(a[i], Float.float16ToFloat(b[i]), res);
+    }
+    return res;
+  }
+
+  @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float cosine(short[] a, short[] b) {
     assert a.length == b.length;
     if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
@@ -377,6 +400,39 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
 
   @Override
   @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
+  public float cosine(float[] a, short[] b) {
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.cosine(a, b);
+    }
+
+    FloatVector sum = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm1 = FloatVector.zero(FLOAT_SPECIES);
+    FloatVector norm2 = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = FloatVector.fromArray(FLOAT_SPECIES, a, i);
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      sum = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fb, sum) : fa.mul(fb).add(sum);
+      norm1 = Constants.HAS_FAST_VECTOR_FMA ? fa.fma(fa, norm1) : fa.mul(fa).add(norm1);
+      norm2 = Constants.HAS_FAST_VECTOR_FMA ? fb.fma(fb, norm2) : fb.mul(fb).add(norm2);
+    }
+    float sumResult = sum.reduceLanes(ADD);
+    float norm1Result = norm1.reduceLanes(ADD);
+    float norm2Result = norm2.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float va = a[i];
+      float vb = Float.float16ToFloat(b[i]);
+      sumResult = fma(va, vb, sumResult);
+      norm1Result = fma(va, va, norm1Result);
+      norm2Result = fma(vb, vb, norm2Result);
+    }
+    return (float) (sumResult / Math.sqrt((double) norm1Result * (double) norm2Result));
+  }
+
+  @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
   public float squareDistance(short[] a, short[] b) {
     assert a.length == b.length;
     if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
@@ -395,6 +451,31 @@ final class PanamaVectorUtilSupport implements VectorUtilSupport {
     float res = acc.reduceLanes(ADD);
     for (; i < a.length; i++) {
       float diff = Float.float16ToFloat(a[i]) - Float.float16ToFloat(b[i]);
+      res = fma(diff, diff, res);
+    }
+    return res;
+  }
+
+  @Override
+  @SuppressForbidden(reason = "Uses FMA only where fast and carefully contained")
+  public float squareDistance(float[] a, short[] b) {
+    assert a.length == b.length;
+    if (!PanamaVectorConstants.ENABLE_INTEGER_VECTORS || SHORT_HALF_SPECIES == null) {
+      return FLOAT16_DELEGATE.squareDistance(a, b);
+    }
+
+    FloatVector acc = FloatVector.zero(FLOAT_SPECIES);
+    int i = 0;
+    int limit = SHORT_HALF_SPECIES.loopBound(a.length);
+    for (; i < limit; i += SHORT_HALF_SPECIES.length()) {
+      FloatVector fa = FloatVector.fromArray(FLOAT_SPECIES, a, i);
+      FloatVector fb = float16ToFloat(ShortVector.fromArray(SHORT_HALF_SPECIES, b, i));
+      FloatVector diff = fa.sub(fb);
+      acc = Constants.HAS_FAST_VECTOR_FMA ? diff.fma(diff, acc) : diff.mul(diff).add(acc);
+    }
+    float res = acc.reduceLanes(ADD);
+    for (; i < a.length; i++) {
+      float diff = a[i] - Float.float16ToFloat(b[i]);
       res = fma(diff, diff, res);
     }
     return res;

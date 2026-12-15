@@ -23,6 +23,8 @@ import org.apache.lucene.index.Float16VectorValues;
 import org.apache.lucene.index.FloatVectorValues;
 import org.apache.lucene.index.KnnVectorValues;
 import org.apache.lucene.index.VectorSimilarityFunction;
+import org.apache.lucene.internal.vectorization.VectorUtilSupport;
+import org.apache.lucene.internal.vectorization.VectorizationProvider;
 import org.apache.lucene.util.hnsw.RandomVectorScorer;
 import org.apache.lucene.util.hnsw.RandomVectorScorerSupplier;
 import org.apache.lucene.util.hnsw.UpdateableRandomVectorScorer;
@@ -35,6 +37,9 @@ import org.apache.lucene.util.hnsw.UpdateableRandomVectorScorer;
 public class DefaultFlatVectorScorer implements FlatVectorsScorer {
 
   public static final DefaultFlatVectorScorer INSTANCE = new DefaultFlatVectorScorer();
+
+  private static final VectorUtilSupport VECTOR_UTIL =
+      VectorizationProvider.getInstance().getVectorUtilSupport();
 
   @Override
   public RandomVectorScorerSupplier getRandomVectorScorerSupplier(
@@ -202,16 +207,16 @@ public class DefaultFlatVectorScorer implements FlatVectorsScorer {
 
     @Override
     public UpdateableRandomVectorScorer scorer() throws IOException {
-      short[] vector = new short[vectors.dimension()];
+      float[] vector = new float[vectors.dimension()];
       return new UpdateableRandomVectorScorer.AbstractUpdateableRandomVectorScorer(vectors) {
         @Override
         public float score(int node) throws IOException {
-          return similarityFunction.compare(vector, targetVectors.vectorValue(node));
+          return VECTOR_UTIL.compare(similarityFunction, vector, targetVectors.vectorValue(node));
         }
 
         @Override
         public void setScoringOrdinal(int node) throws IOException {
-          System.arraycopy(targetVectors.vectorValue(node), 0, vector, 0, vector.length);
+          VECTOR_UTIL.float16ToFloat(targetVectors.vectorValue(node), vector);
         }
       };
     }
@@ -249,20 +254,21 @@ public class DefaultFlatVectorScorer implements FlatVectorsScorer {
 
   private static class Float16VectorScorer extends RandomVectorScorer.AbstractRandomVectorScorer {
     private final Float16VectorValues values;
-    private final short[] query;
+    private final float[] query;
     private final VectorSimilarityFunction similarityFunction;
 
     public Float16VectorScorer(
         Float16VectorValues values, short[] query, VectorSimilarityFunction similarityFunction) {
       super(values);
       this.values = values;
-      this.query = query;
+      this.query = new float[query.length];
+      VECTOR_UTIL.float16ToFloat(query, this.query);
       this.similarityFunction = similarityFunction;
     }
 
     @Override
     public float score(int node) throws IOException {
-      return similarityFunction.compare(query, values.vectorValue(node));
+      return VECTOR_UTIL.compare(similarityFunction, query, values.vectorValue(node));
     }
   }
 

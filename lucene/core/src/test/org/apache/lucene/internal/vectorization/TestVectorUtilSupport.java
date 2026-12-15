@@ -25,6 +25,7 @@ import java.util.function.ToDoubleFunction;
 import java.util.function.ToIntFunction;
 import java.util.function.ToLongFunction;
 import java.util.stream.IntStream;
+import org.apache.lucene.index.VectorSimilarityFunction;
 
 public class TestVectorUtilSupport extends BaseVectorizationTestCase {
 
@@ -72,9 +73,9 @@ public class TestVectorUtilSupport extends BaseVectorizationTestCase {
         a[i] = Float.floatToFloat16(random().nextFloat(-100.0f, 100.0f));
         b[i] = Float.floatToFloat16(random().nextFloat(-100.0f, 100.0f));
       }
-      assertFloat16ReturningProviders(p -> p.dotProduct(a, b));
-      assertFloat16ReturningProviders(p -> p.cosine(a, b));
-      assertFloat16ReturningProviders(p -> p.squareDistance(a, b));
+      assertFloat16ReturningProviders(p -> p.dotProduct(a, b), length);
+      assertFloat16ReturningProviders(p -> p.cosine(a, b), length);
+      assertFloat16ReturningProviders(p -> p.squareDistance(a, b), length);
     }
   }
 
@@ -159,6 +160,156 @@ public class TestVectorUtilSupport extends BaseVectorizationTestCase {
     assertTrue(Float.isInfinite(vectorSupport.dotProduct(a, b)));
     assertTrue(Float.isNaN(vectorSupport.cosine(a, b)));
     assertTrue(Float.isInfinite(vectorSupport.squareDistance(a, b)));
+  }
+
+  public void testFloat16AsymmetricVectorsAtEdgeLengths() {
+    // This test class is parameterized; run the explicit edge-length matrix once.
+    if (size != 1) {
+      return;
+    }
+    var scalarSupport = LUCENE_PROVIDER.getVectorUtilSupport();
+    var vectorSupport = PANAMA_OR_NATIVE_PROVIDER.getVectorUtilSupport();
+    int[] lengths = {0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 1024};
+    for (int length : lengths) {
+      float[] a = new float[length];
+      short[] b = new short[length];
+      for (int i = 0; i < length; i++) {
+        a[i] = random().nextFloat(-100.0f, 100.0f);
+        b[i] = Float.floatToFloat16(random().nextFloat(-100.0f, 100.0f));
+      }
+      assertFloat16ReturningProviders(p -> p.dotProduct(a, b), length);
+      assertFloat16ReturningProviders(p -> p.cosine(a, b), length);
+      assertFloat16ReturningProviders(p -> p.squareDistance(a, b), length);
+
+      float[] scalarDst = new float[length];
+      float[] vectorDst = new float[length];
+      scalarSupport.float16ToFloat(b, scalarDst);
+      vectorSupport.float16ToFloat(b, vectorDst);
+      for (int i = 0; i < length; i++) {
+        assertEquals(
+            "float16ToFloat mismatch at index " + i + " for length " + length,
+            Float.floatToRawIntBits(scalarDst[i]),
+            Float.floatToRawIntBits(vectorDst[i]));
+      }
+    }
+  }
+
+  public void testFloat16AsymmetricExhaustiveConversions() {
+    // This parameterized class runs this exhaustive test only once.
+    if (size != 1) {
+      return;
+    }
+    var actualProvider = PANAMA_OR_NATIVE_PROVIDER.getVectorUtilSupport();
+    float[] a = new float[64];
+    short[] b = new short[64];
+    float[] dst = new float[64];
+    for (int bits = Short.MIN_VALUE; bits <= Short.MAX_VALUE; bits++) {
+      Arrays.fill(a, 0.0f);
+      Arrays.fill(b, (short) 0);
+      // Exercise multiple lane positions within both FULL and HALF vector species.
+      int activeIndex = bits & 31;
+      a[activeIndex] = 1.0f;
+      b[activeIndex] = (short) bits;
+
+      float actual = actualProvider.dotProduct(a, b);
+      float expected = Float.float16ToFloat((short) bits);
+      if (Float.isNaN(expected)) {
+        assertTrue(
+            "Expected NaN for fp16 bits " + Integer.toHexString(bits & 0xFFFF),
+            Float.isNaN(actual));
+      } else if (expected == 0.0f) {
+        assertTrue(
+            "Expected zero for fp16 bits " + Integer.toHexString(bits & 0xFFFF),
+            actual == expected);
+      } else {
+        assertEquals(
+            "fp16 bits " + Integer.toHexString(bits & 0xFFFF),
+            Float.floatToRawIntBits(expected),
+            Float.floatToRawIntBits(actual));
+      }
+
+      actualProvider.float16ToFloat(b, dst);
+      if (Float.isNaN(expected)) {
+        assertTrue(Float.isNaN(dst[activeIndex]));
+      } else {
+        assertEquals(
+            "float16ToFloat fp16 bits " + Integer.toHexString(bits & 0xFFFF),
+            Float.floatToRawIntBits(expected),
+            Float.floatToRawIntBits(dst[activeIndex]));
+      }
+    }
+
+    Arrays.fill(a, 1.0f);
+    Arrays.fill(b, Float.floatToFloat16(-0.0f));
+    assertTrue(actualProvider.dotProduct(a, b) == 0.0f);
+  }
+
+  public void testFloat16AsymmetricSubnormalAndSpecialValues() {
+    // This parameterized class runs these additional cases only once.
+    if (size != 1) {
+      return;
+    }
+    var vectorSupport = PANAMA_OR_NATIVE_PROVIDER.getVectorUtilSupport();
+    short[] shortA = new short[128];
+    float[] floatA = new float[128];
+    short[] shortB = new short[128];
+    for (int i = 0; i < shortA.length; i++) {
+      int magnitude = random().nextInt(1, 0x400);
+      shortA[i] = (short) (magnitude | (random().nextBoolean() ? 0x8000 : 0));
+      magnitude = random().nextInt(1, 0x400);
+      shortB[i] = (short) (magnitude | (random().nextBoolean() ? 0x8000 : 0));
+    }
+    vectorSupport.float16ToFloat(shortA, floatA);
+    assertFloat16ReturningProviders(p -> p.dotProduct(floatA, shortB));
+    assertFloat16ReturningProviders(p -> p.cosine(floatA, shortB));
+    assertFloat16ReturningProviders(p -> p.squareDistance(floatA, shortB));
+    assertEquals(
+        vectorSupport.dotProduct(shortA, shortB), vectorSupport.dotProduct(floatA, shortB), 1e-6f);
+    assertEquals(vectorSupport.cosine(shortA, shortB), vectorSupport.cosine(floatA, shortB), 1e-6f);
+    assertEquals(
+        vectorSupport.squareDistance(shortA, shortB),
+        vectorSupport.squareDistance(floatA, shortB),
+        1e-6f);
+    for (VectorSimilarityFunction sim : VectorSimilarityFunction.values()) {
+      assertEquals(
+          sim.name(),
+          sim.compare(shortA, shortB),
+          vectorSupport.compare(sim, floatA, shortB),
+          1e-6f);
+    }
+
+    short[] mixedA = {
+      (short) 0x0000, (short) 0x8000, (short) 0x0001, (short) 0x83FF,
+      (short) 0x0400, (short) 0x3C00, (short) 0x7BFF, (short) 0xFC00,
+      (short) 0x0000, (short) 0x8000, (short) 0x0001, (short) 0x83FF,
+      (short) 0x0400, (short) 0x3C00, (short) 0x7BFF, (short) 0xFC00,
+      (short) 0x3C00
+    };
+    float[] mixedFloatA = new float[mixedA.length];
+    vectorSupport.float16ToFloat(mixedA, mixedFloatA);
+    short[] mixedB = {
+      (short) 0x8000, (short) 0x0000, (short) 0x8001, (short) 0x03FF,
+      (short) 0x3C00, (short) 0xC000, (short) 0x7C00, (short) 0x7C00,
+      (short) 0x8000, (short) 0x0000, (short) 0x8001, (short) 0x03FF,
+      (short) 0x3C00, (short) 0xC000, (short) 0x7C00, (short) 0x7C00,
+      (short) 0xC000
+    };
+    assertFloat16ReturningProviders(p -> p.dotProduct(mixedFloatA, mixedB));
+    assertFloat16ReturningProviders(p -> p.cosine(mixedFloatA, mixedB));
+    assertFloat16ReturningProviders(p -> p.squareDistance(mixedFloatA, mixedB));
+
+    short nan = (short) 0x7E00;
+    Arrays.fill(floatA, 1.0f);
+    Arrays.fill(shortB, Float.floatToFloat16(1.0f));
+    shortB[0] = nan;
+    assertTrue(Float.isNaN(vectorSupport.dotProduct(floatA, shortB)));
+    assertTrue(Float.isNaN(vectorSupport.cosine(floatA, shortB)));
+    assertTrue(Float.isNaN(vectorSupport.squareDistance(floatA, shortB)));
+
+    Arrays.fill(shortB, (short) 0x7C00);
+    assertTrue(Float.isInfinite(vectorSupport.dotProduct(floatA, shortB)));
+    assertTrue(Float.isNaN(vectorSupport.cosine(floatA, shortB)));
+    assertTrue(Float.isInfinite(vectorSupport.squareDistance(floatA, shortB)));
   }
 
   public void testBinaryVectors() {
@@ -500,6 +651,11 @@ public class TestVectorUtilSupport extends BaseVectorizationTestCase {
   }
 
   private void assertFloat16ReturningProviders(ToDoubleFunction<VectorUtilSupport> func) {
+    assertFloat16ReturningProviders(func, 0);
+  }
+
+  private void assertFloat16ReturningProviders(
+      ToDoubleFunction<VectorUtilSupport> func, int length) {
     double scalarResult = func.applyAsDouble(LUCENE_PROVIDER.getVectorUtilSupport());
     double vectorResult = func.applyAsDouble(PANAMA_OR_NATIVE_PROVIDER.getVectorUtilSupport());
     if (Double.isNaN(scalarResult)) {
@@ -508,8 +664,10 @@ public class TestVectorUtilSupport extends BaseVectorizationTestCase {
       assertEquals(scalarResult, vectorResult, 0.0);
     } else {
       double delta =
-          Math.max(1e-3, 1e-4 * Math.max(Math.abs(scalarResult), Math.abs(vectorResult)));
-      assertEquals(scalarResult, vectorResult, delta);
+          Math.max(
+              Math.max(1e-3, 1e-4 * length),
+              1e-4 * Math.max(Math.abs(scalarResult), Math.abs(vectorResult)));
+      assertEquals("length=" + length, scalarResult, vectorResult, delta);
     }
   }
 

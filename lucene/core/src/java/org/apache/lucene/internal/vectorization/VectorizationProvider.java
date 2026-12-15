@@ -217,7 +217,9 @@ public abstract class VectorizationProvider {
   private static final Set<String> VALID_CALLERS =
       Set.of(
           "org.apache.lucene.benchmark.jmh.VectorUtilBenchmark",
+          "org.apache.lucene.codecs.hnsw.DefaultFlatVectorScorer",
           "org.apache.lucene.codecs.hnsw.FlatVectorScorerUtil",
+          "org.apache.lucene.search.FullPrecisionFloat16VectorSimilarityValuesSource",
           "org.apache.lucene.util.VectorUtil",
           "org.apache.lucene.codecs.lucene104.Lucene104PostingsReader",
           "org.apache.lucene.codecs.lucene104.PostingIndexInput",
